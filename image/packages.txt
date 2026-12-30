@@ -1,0 +1,30 @@
+# What a freshly installed Fable OS contains. Everything else is in Fable Store.
+
+# System
+base base-devel linux-cachyos linux-cachyos-lts mkinitcpio limine efibootmgr plymouth sudo zram-generator
+cachyos-keyring cachyos-mirrorlist pacman-contrib flatpak
+btrfs-progs dosfstools e2fsprogs exfatprogs ntfs-3g cryptsetup
+
+# Hardware: chwd picks the right graphics driver, NVIDIA included, when installing
+chwd linux-firmware linux-firmware-marvell linux-firmware-qlogic amd-ucode intel-ucode fwupd
+mesa vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver libva-intel-driver
+sof-firmware alsa-ucm-conf alsa-utils pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber
+networkmanager wpa_supplicant wireless-regdb modemmanager usb_modeswitch networkmanager-openvpn
+bluez bluez-utils power-profiles-daemon upower iio-sensor-proxy
+cups cups-pk-helper system-config-printer gutenprint foomatic-db foomatic-db-gutenprint-ppds hplip ipp-usb sane-airscan avahi nss-mdns
+ufw
+
+# Everyday apps
+brave-bin
+libreoffice-fresh
+thunderbird
+okular gwenview vlc vlc-plugins-all kate kcalc ark unrar 7zip
+dolphin ffmpegthumbs kdegraphics-thumbnailers kio-extras gvfs-mtp
+simple-scan snapshot partitionmanager plasma-systemmonitor spectacle
+konsole fish fastfetch nano git
+
+# Fonts, including Indian, Chinese, Japanese and Korean scripts, emoji and Word documents
+noto-fonts noto-fonts-cjk noto-fonts-emoji adwaita-fonts ttf-liberation ttf-carlito ttf-caladea
+
+# Video and sound formats
+ffmpeg gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav

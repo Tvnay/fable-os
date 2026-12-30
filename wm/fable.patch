@@ -1,0 +1,530 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7804ddf..bee9083 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2902,9 +2902,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "libdisplay-info"
+-version = "0.3.0"
++version = "0.4.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "59fd96dbb2381ff31f314f07accbdf8550febdcc5cd8761ecaf7c1763361c359"
++checksum = "8a76d03f60b0fb9f6eb573e320ae6e98344801f05dd03afbd26de3f4595d3ea9"
+ dependencies = [
+  "bitflags 2.13.2",
+  "libc",
+@@ -2915,9 +2915,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "libdisplay-info-derive"
+-version = "0.1.1"
++version = "0.1.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8dc2c710cf5819e91220a446d9e64acc6814386cc22c509c3f0df83c0b874a98"
++checksum = "9fb3870e6a8f3f1b82ed9d35bade1d88f0baf3d7719bfcac32ddeefb035d1638"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -2926,9 +2926,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "libdisplay-info-sys"
+-version = "0.3.0"
++version = "0.4.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "26590d55b8819f9c6b0d95d9d12dc9edbfd1f2413e88814a33b631ac049bb51f"
++checksum = "fb91b9cdfe1b82f84c79c2206f20bfed429c6074fe25801a957fae5af30ae63f"
+ dependencies = [
+  "semver",
+  "system-deps",
+diff --git a/Cargo.toml b/Cargo.toml
+index 84d7a83..32d50e6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -30,7 +30,7 @@ cosmic-settings-daemon-config = { git = "https://github.com/pop-os/cosmic-settin
+     "greeter",
+ ] }
+ cosmic-text = { version = "0.19", features = ["shape-run-cache"] }
+-libdisplay-info = "0.3.0"
++libdisplay-info = "0.4.0"
+ egui = { version = "0.31.1", optional = true }
+ egui_plot = { version = "0.31.0", optional = true }
+ i18n-embed = { version = "0.16", features = [
+diff --git a/cosmic-comp-config/Cargo.toml b/cosmic-comp-config/Cargo.toml
+index f01a4bb..be4454d 100644
+--- a/cosmic-comp-config/Cargo.toml
++++ b/cosmic-comp-config/Cargo.toml
+@@ -7,7 +7,7 @@ edition = "2024"
+ cosmic-config = { git = "https://github.com/pop-os/libcosmic/" }
+ cosmic-randr-shell = { git = "https://github.com/pop-os/cosmic-randr/", optional = true }
+ input = "0.10.0"
+-libdisplay-info = { version = "0.3.0", optional = true }
++libdisplay-info = { version = "0.4.0", optional = true }
+ serde = { version = "1", features = ["derive"] }
+ ron = { version = "0.12", optional = true }
+ tracing = { version = "0.1.44", features = [
+diff --git a/src/backend/render/shaders/lens.frag b/src/backend/render/shaders/lens.frag
+new file mode 100644
+index 0000000..96584da
+--- /dev/null
++++ b/src/backend/render/shaders/lens.frag
+@@ -0,0 +1,47 @@
++#version 100
++// Fable OS liquid glass: bends the scene behind a pane instead of only blurring it.
++// optics.glsl is the same file the Plasma version of Fable OS uses.
++
++//_DEFINES_
++
++#if defined(EXTERNAL)
++#extension GL_OES_EGL_image_external : require
++#endif
++
++precision highp float;
++#if defined(EXTERNAL)
++uniform samplerExternalOES tex;
++#else
++uniform sampler2D tex;
++#endif
++
++uniform float alpha;
++varying vec2 v_coords;
++
++#if defined(DEBUG_FLAGS)
++uniform float tint;
++#endif
++
++uniform vec2 geo_size;
++uniform vec4 corner_radius;  // top left, top right, bottom right, bottom left
++uniform mat3 input_to_geo;
++uniform float rim;
++uniform float shade;
++
++vec3 backdrop(vec2 p) {
++    vec2 geo = p / geo_size + 0.5;
++    vec2 t = (geo - input_to_geo[2].xy) / vec2(input_to_geo[0][0], input_to_geo[1][1]);
++    return texture2D(tex, clamp(t, 0.002, 0.998)).rgb;
++}
++
++//OPTICS
++
++void main() {
++    vec2 geo = (input_to_geo * vec3(v_coords, 1.0)).xy;
++    if (alpha <= 0.0 || geo.x < 0.0 || 1.0 < geo.x || geo.y < 0.0 || 1.0 < geo.y) {
++        discard;
++    }
++    vec2 p = (geo - 0.5) * geo_size;
++    vec2 side = p.y < 0.0 ? corner_radius.xy : corner_radius.wz;
++    gl_FragColor = glass(p, geo_size * 0.5, p.x < 0.0 ? side.x : side.y, rim, shade) * alpha;
++}
+diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
+index b8a7935..3c5d972 100644
+--- a/src/backend/render/wayland/blur_effect.rs
++++ b/src/backend/render/wayland/blur_effect.rs
+@@ -27,14 +27,17 @@ use smithay::{
+ use tracing::trace;
+ 
+ use crate::{
+-    backend::render::{element::AsGlowRenderer, wayland::clipped_surface::ClippingShader},
++    backend::render::element::AsGlowRenderer,
+     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
+ };
+ 
+ pub static BLUR_DOWNSAMPLE_SHADER: &str = include_str!("../shaders/blur_downsample.frag");
+ pub static BLUR_UPSAMPLE_SHADER: &str = include_str!("../shaders/blur_upsample.frag");
+ 
+-const NOISE: f32 = 0.03;
++static LENS_SHADER: LazyLock<String> = LazyLock::new(|| {
++    include_str!("../shaders/lens.frag").replace("//OPTICS", include_str!("../shaders/optics.glsl"))
++});
++
+ const MAX_STEPS: usize = 15;
+ 
+ #[derive(Debug, Clone, Copy, PartialEq)]
+@@ -83,6 +86,7 @@ static BLUR_PARAMS: LazyLock<Vec<BlurParameters>> = LazyLock::new(|| {
+ pub struct BlurShaders {
+     down: GlesTexProgram,
+     up: GlesTexProgram,
++    lens: GlesTexProgram,
+ }
+ 
+ impl BlurShaders {
+@@ -102,7 +106,18 @@ impl BlurShaders {
+             ],
+         )?;
+ 
+-        Ok(BlurShaders { up, down })
++        let lens = renderer.compile_custom_texture_shader(
++            LENS_SHADER.as_str(),
++            &[
++                UniformName::new("geo_size", UniformType::_2f),
++                UniformName::new("corner_radius", UniformType::_4f),
++                UniformName::new("input_to_geo", UniformType::Matrix3x3),
++                UniformName::new("rim", UniformType::_1f),
++                UniformName::new("shade", UniformType::_1f),
++            ],
++        )?;
++
++        Ok(BlurShaders { up, down, lens })
+     }
+ 
+     pub fn get<R: AsGlowRenderer>(renderer: &R) -> Self {
+@@ -152,7 +167,6 @@ pub struct BlurElement {
+     extended_offset: Point<f64, Logical>,
+     geometry: Rectangle<f64, Logical>,
+     scaling_shaders: BlurShaders,
+-    render_shader: GlesTexProgram,
+     region: Vec<Rectangle<i32, Logical>>,
+     offset: f64,
+     passes: usize,
+@@ -178,6 +192,7 @@ impl BlurElement {
+             output_scale,
+             radii,
+             strength,
++            false,
+         )
+     }
+ 
+@@ -206,10 +221,12 @@ impl BlurElement {
+             output_scale,
+             radii,
+             strength,
++            // The bar, dock and widgets are clear; windows are frosted so their text stays readable.
++            states.role == Some("zwlr_layer_surface_v1"),
+         )
+     }
+ 
+-    pub fn internal<R: ImportAll + AsGlowRenderer>(
++    fn internal<R: ImportAll + AsGlowRenderer>(
+         renderer: &mut R,
+         state: &mut BlurState,
+         geometry: Rectangle<f64, Logical>,
+@@ -217,6 +234,7 @@ impl BlurElement {
+         output_scale: f64,
+         radii: [u8; 4],
+         strength: usize,
++        clear: bool,
+     ) -> Result<Option<Self>, R::Error> {
+         if strength == 0 || geometry.size.w == 0. || geometry.size.h == 0. {
+             return Ok(None);
+@@ -260,7 +278,12 @@ impl BlurElement {
+                     transpose: false,
+                 },
+             ),
+-            Uniform::new("noise", UniformValue::_1f(NOISE)),
++            Uniform::new(
++                "rim",
++                (geometry.size.w.min(geometry.size.h) / 2.).min(if clear { 64. } else { 28. })
++                    as f32,
++            ),
++            Uniform::new("shade", if clear { 0f32 } else { 0.8 }),
+         ];
+ 
+         let geometry = extended_geo.to_logical(output_scale);
+@@ -270,18 +293,19 @@ impl BlurElement {
+         let src = geometry.size.to_buffer(output_scale, Transform::Normal);
+         let params = &BLUR_PARAMS[strength.min(MAX_STEPS - 1)];
+ 
++        let passes = if clear { 0 } else { params.passes };
+         let dirty = !(state
+             .renderer_id
+             .as_ref()
+             .is_some_and(|id| id == &renderer_id)
+             && state.offset == params.offset
+-            && state.passes == params.passes
++            && state.passes == passes
+             && &state.region == region
+             && state.src == src);
+ 
+         state.renderer_id = Some(renderer_id);
+         state.offset = params.offset;
+-        state.passes = params.passes;
++        state.passes = passes;
+         state.region = region.clone();
+         state.src = src;
+         if dirty {
+@@ -295,7 +319,6 @@ impl BlurElement {
+             geometry,
+             extended_offset,
+             scaling_shaders: BlurShaders::get(renderer),
+-            render_shader: ClippingShader::get(renderer),
+             offset: state.offset,
+             passes: state.passes,
+             region: region
+@@ -463,7 +486,10 @@ where
+ 
+         if let Some(tex) = texture_ref.as_ref() {
+             BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
+-                .override_default_tex_program(self.render_shader.clone(), self.uniforms.clone());
++                .override_default_tex_program(
++                    self.scaling_shaders.lens.clone(),
++                    self.uniforms.clone(),
++                );
+             frame.render_texture_from_to(
+                 tex,
+                 src,
+diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
+index 7550210..722ec2f 100644
+--- a/src/shell/element/window.rs
++++ b/src/shell/element/window.rs
+@@ -1,7 +1,13 @@
+ use crate::{
+     backend::render::{
+-        IndicatorShader, Key, Usage, cursor::CursorState, element::AsGlowRenderer,
+-        shadow::ShadowShader, wayland::SurfaceRenderElement,
++        IndicatorShader, Key, Usage,
++        cursor::CursorState,
++        element::AsGlowRenderer,
++        shadow::ShadowShader,
++        wayland::{
++            SurfaceRenderElement,
++            blur_effect::{BlurElement, BlurState},
++        },
+     },
+     hooks::{Decorations, HOOKS},
+     shell::{
+@@ -63,7 +69,13 @@ use smithay::{
+     },
+     wayland::{pointer_constraints::with_pointer_constraint, seat::WaylandFocus},
+ };
+-use std::{borrow::Cow, fmt, hash::Hash, mem, sync::Arc};
++use std::{
++    borrow::Cow,
++    fmt,
++    hash::Hash,
++    mem,
++    sync::{Arc, Mutex},
++};
+ use wayland_backend::server::ObjectId;
+ 
+ use super::CosmicSurface;
+@@ -92,6 +104,7 @@ pub struct CosmicWindowInternal {
+     tiled: bool,
+     theme: cosmic::Theme,
+     appearance_conf: AppearanceConfig,
++    glass: Mutex<BlurState>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+@@ -202,6 +215,7 @@ impl CosmicWindow {
+                 tiled: false,
+                 theme: theme.clone(),
+                 appearance_conf: appearance,
++                glass: Default::default(),
+             },
+             (width, SSD_HEIGHT),
+             handle,
+@@ -535,6 +549,9 @@ impl CosmicWindow {
+             push_above(elem);
+         }
+ 
++        // A glass window with our title bar is one pane, so the two halves must not each draw their own.
++        let one_pane = std::cell::Cell::new(false);
++        let pane_radii = if is_maximized { [0; 4] } else { radii };
+         self.0.with_program(|p| {
+             let mut radii = radii;
+             if has_ssd {
+@@ -557,7 +574,13 @@ impl CosmicWindow {
+                 radii,
+                 frosted,
+                 &mut |elem| push_above(elem.into()),
+-                Some(&mut |elem| push_below(elem.into())),
++                Some(&mut |elem| {
++                    if has_ssd && matches!(elem, SurfaceRenderElement::Blur(_)) {
++                        one_pane.set(true);
++                    } else {
++                        push_below(elem.into())
++                    }
++                }),
+             );
+         });
+ 
+@@ -575,9 +598,29 @@ impl CosmicWindow {
+                 alpha,
+                 radii,
+                 &mut |elem| push_above(elem.into()),
+-                Some(&mut |elem| push_below(elem.into())),
++                Some(&mut |elem| {
++                    if !(one_pane.get() && matches!(elem, IcedRenderElement::Blur(_))) {
++                        push_below(elem.into())
++                    }
++                }),
+             );
+         }
++        if one_pane.get() {
++            self.0.with_program(|p| {
++                match BlurElement::from_state(
++                    renderer,
++                    &mut p.glass.lock().unwrap(),
++                    geo,
++                    scale.x,
++                    pane_radii,
++                    (p.theme.cosmic().frosted as u8 + 1) as usize,
++                ) {
++                    Ok(Some(elem)) => push_below(IcedRenderElement::Blur(elem).into()),
++                    Ok(None) => {}
++                    Err(err) => tracing::warn!(?err, "Could not draw window glass"),
++                }
++            });
++        }
+     }
+ 
+     pub(crate) fn set_theme(&self, mut theme: cosmic::Theme) {
+@@ -846,30 +889,128 @@ pub struct DefaultDecorations;
+ 
+ impl Decorations<CosmicWindowInternal, Message> for DefaultDecorations {
+     fn view(&self, win: &CosmicWindowInternal) -> cosmic::Element<'_, Message> {
++        use cosmic::iced::core::text::{Ellipsize, EllipsizeHeightLimit, Wrapping};
++        use cosmic::widget::text;
++
+         let sharp_corners = win.window.is_maximized(false)
+             || (win.is_tiled() && !win.appearance_conf.clip_tiled_windows);
+ 
+-        let mut header = cosmic::widget::header_bar()
+-            .title(win.last_title.clone())
++        let glass = win.theme.cosmic().frosted_windows;
++        // White on tinted glass stays readable over any wallpaper; the theme's grey does not.
++        let title = Color {
++            a: if win.activated { 1. } else { 0.65 },
++            ..Color::WHITE
++        };
++
++        let header = cosmic::widget::header_bar()
++            .center(
++                text::heading(win.last_title.clone())
++                    .wrapping(Wrapping::None)
++                    .ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)))
++                    .class(cosmic::theme::Text::Color(title)),
++            )
+             .on_drag(Message::DragStart)
+-            .on_close(Message::Close)
+-            .focused(win.window.is_activated(false))
++            .start(traffic_lights(win))
++            .focused(win.activated)
+             .on_double_click(Message::Maximize)
+             .on_right_click(Message::Menu)
+-            .is_ssd(true)
++            // On glass the theme's own solid background is left out and only the light tint below is used.
++            .is_ssd(!glass)
++            .density(cosmic::cosmic_theme::Density::Compact)
+             .sharp_corners(sharp_corners);
+ 
+-        if cosmic::config::show_minimize() {
+-            header = header.on_minimize(Message::Minimize)
+-        }
+-        if cosmic::config::show_maximize() {
+-            header = header.on_maximize(Message::Maximize)
+-        }
+-
+-        header.into()
++        cosmic::widget::container(header)
++            .style(move |theme| {
++                let [top_left, top_right, ..] = theme.cosmic().corner_radii.radius_s;
++                let round = |radius: f32| if sharp_corners { 0. } else { radius + 4. };
++                cosmic::iced::widget::container::Style {
++                    background: glass.then_some(
++                        Color {
++                            a: 0.25,
++                            ..Color::BLACK
++                        }
++                        .into(),
++                    ),
++                    border: cosmic::iced::Border {
++                        radius: [round(top_left), round(top_right), 0., 0.].into(),
++                        ..Default::default()
++                    },
++                    ..Default::default()
++                }
++            })
++            .into()
+     }
+ }
+ 
++/// Close, minimise and zoom at the left edge. The symbol appears under the pointer; without focus they are grey.
++fn traffic_lights(win: &CosmicWindowInternal) -> cosmic::Element<'static, Message> {
++    use cosmic::{
++        iced::{Background, Color},
++        theme::Button,
++        widget::{button, icon},
++    };
++
++    const CLOSE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M4.3 4.3 9.7 9.7M9.7 4.3 4.3 9.7" stroke="#000" stroke-width="1.5" stroke-linecap="round"/></svg>"##;
++    const MINIMIZE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M3.6 7H10.4" stroke="#000" stroke-width="1.6" stroke-linecap="round"/></svg>"##;
++    const ZOOM: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14"><path d="M4 5.6V10H8.4ZM10 8.4V4H5.6Z"/></svg>"##;
++
++    let focused = win.activated;
++    let light = |svg: &'static [u8], color: Color, message: Message| {
++        // Icons ignore transparency, so a hidden symbol has the button's own colour.
++        let shade = |c: Color, by: f32| Color {
++            r: c.r * by,
++            g: c.g * by,
++            b: c.b * by,
++            a: 1.,
++        };
++        let style = move |color: Color, symbol: f32| {
++            let mut style = button::Style::new();
++            style.background = Some(Background::Color(color));
++            style.border_radius = 7.0.into();
++            style.border_width = 0.5;
++            style.border_color = Color {
++                a: 0.2,
++                ..Color::BLACK
++            };
++            style.icon_color = Some(shade(color, symbol));
++            style
++        };
++        let rest = if focused {
++            color
++        } else {
++            Color::from_rgb8(0x8e, 0x8e, 0x93)
++        };
++        button::custom(icon::icon(icon::from_svg_bytes(svg).symbolic(true)).size(14))
++            .padding(0)
++            .class(Button::Custom {
++                active: Box::new(move |_, _| style(rest, 1.)),
++                disabled: Box::new(move |_| style(rest, 1.)),
++                hovered: Box::new(move |_, _| style(color, 0.35)),
++                pressed: Box::new(move |_, _| style(shade(color, 0.8), 0.35)),
++            })
++            .on_press(message)
++    };
++    cosmic::widget::row::with_capacity(3)
++        .push(light(
++            CLOSE,
++            Color::from_rgb8(0xff, 0x5f, 0x57),
++            Message::Close,
++        ))
++        .push(light(
++            MINIMIZE,
++            Color::from_rgb8(0xfe, 0xbc, 0x2e),
++            Message::Minimize,
++        ))
++        .push(light(
++            ZOOM,
++            Color::from_rgb8(0x28, 0xc8, 0x40),
++            Message::Maximize,
++        ))
++        .spacing(8)
++        .padding([0, 0, 0, 4])
++        .into()
++}
++
+ impl IsAlive for CosmicWindow {
+     fn alive(&self) -> bool {
+         self.0.with_program(|p| p.window.alive())
+@@ -899,12 +1040,13 @@ impl SpaceElement for CosmicWindow {
+     }
+     fn set_activate(&self, activated: bool) {
+         if self.0.with_program(|p| p.activated != activated) {
+-            SpaceElement::set_activate(&self.0, activated);
+-            self.0.force_redraw();
++            // The flag comes first: the title bar is laid out again inside `set_activate`.
+             self.0.with_program(|p| {
+                 p.activated = activated;
+                 SpaceElement::set_activate(&p.window, activated);
+             });
++            SpaceElement::set_activate(&self.0, activated);
++            self.0.force_redraw();
+         }
+     }
+     #[profiling::function]
