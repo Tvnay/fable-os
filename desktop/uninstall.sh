@@ -15,6 +15,8 @@ rm -rf "$data/plasma/fableos" "$data/plasma/desktoptheme/FableOS" "$data/wallpap
 rm -f "$data/color-schemes/FableOS.colors" "$conf/plasma-workspace/env/fable-os.sh"
 rm -f "$data/fastfetch/logos/fable"
 if grep -qs '"source": "fable"' "$conf/fastfetch/config.jsonc"; then rm "$conf/fastfetch/config.jsonc"; fi
+rm -f "$data/konsole/Fable.profile" "$data/konsole/FableGold.colorscheme"
+if [ "$(kreadconfig6 --file konsolerc --group "Desktop Entry" --key DefaultProfile)" = Fable.profile ]; then kwriteconfig6 --file konsolerc --group "Desktop Entry" --key DefaultProfile --delete; fi
 scheme=$(kreadconfig6 --file kdeglobals --group General --key ColorScheme)
 plasma-apply-colorscheme "${scheme:-BreezeLight}" >/dev/null 2>&1 || true
 dbus-send --session --type=method_call --dest=org.kde.KWin /KWin org.kde.KWin.reconfigure || true
