@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Settings
+GenericName=System Settings
+Comment=Wi-Fi, Bluetooth, sound, display, appearance and everything else about this computer
+Exec=fable-settings
+Icon=fable-settings
+Categories=Settings;System;
+Keywords=settings;preferences;wifi;bluetooth;wallpaper;display;sound;battery;keyboard;mouse;users;updates;
+StartupNotify=true
+StartupWMClass=fable-settings

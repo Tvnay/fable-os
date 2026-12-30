@@ -1,0 +1,550 @@
+//! What each page shows, and what happens when something on it is changed.
+//! A page is a list of rows. Everything here runs on the worker thread and may be slow.
+use crate::{conf::{self, Field}, hw, wifi};
+use serde_json::Value;
+use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
+use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
+
+pub const PAGES: [(&str, &str); 12] = [
+    ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
+    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("apps", "Default Apps"), ("users", "Users"), ("updates", "Updates"), ("about", "About"),
+];
+/// Pages where things change by themselves: devices come and go, volume keys are pressed.
+pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetooth" | "display" | "sound" | "battery" | "updates") }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Kind { #[default] Info, Toggle, Slider, Choice, Button }
+/// A question before a button does its work. The answer becomes the button's value.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask { pub title: String, pub text: String, pub button: String, pub field: Option<String>, pub secret: bool }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub id: String, pub head: String, pub title: String, pub sub: String, pub kind: Kind, pub on: bool, pub value: f32,
+    pub choices: Vec<String>, pub pick: usize, pub button: String, pub ask: Option<Ask>, pub second: String, pub second_ask: Option<Ask>,
+}
+type Rows = Vec<Row>;
+pub type Done = Result<String, String>;
+
+fn info(title: &str, sub: &str) -> Row { Row { title: title.into(), sub: sub.into(), ..Default::default() } }
+fn toggle(id: &str, title: &str, sub: &str, on: bool) -> Row { Row { id: id.into(), title: title.into(), sub: sub.into(), kind: Kind::Toggle, on, ..Default::default() } }
+/// `value` is 0..1.
+fn slider(id: &str, title: &str, value: f32) -> Row { Row { id: id.into(), title: title.into(), kind: Kind::Slider, value: value.clamp(0., 1.), ..Default::default() } }
+fn choice<S: Into<String>>(id: &str, title: &str, sub: &str, choices: impl IntoIterator<Item = S>, pick: usize) -> Row { Row { id: id.into(), title: title.into(), sub: sub.into(), kind: Kind::Choice, choices: choices.into_iter().map(Into::into).collect(), pick, ..Default::default() } }
+fn button(id: &str, title: &str, sub: &str, button: &str) -> Row { Row { id: id.into(), title: title.into(), sub: sub.into(), kind: Kind::Button, button: button.into(), ..Default::default() } }
+impl Row {
+    fn head(mut self, head: &str) -> Self { self.head = head.into(); self }
+    fn ask(mut self, title: String, text: &str, button: &str, field: Option<&str>, secret: bool) -> Self { self.ask = Some(Ask { title, text: text.into(), button: button.into(), field: field.map(Into::into), secret }); self }
+    fn second(mut self, button: &str, title: String, text: &str) -> Self { self.second = button.into(); self.second_ask = Some(Ask { title, text: text.into(), button: button.into(), ..Default::default() }); self }
+}
+fn head_first(mut rows: Rows, head: &str) -> Rows { if let Some(r) = rows.first_mut() { r.head = head.into() } rows }
+
+/// Runs a program without a shell and gives back what it printed, or why it failed.
+pub fn run(args: &[&str]) -> Done {
+    let o = Command::new("timeout").arg("40").args(args).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", args[0]))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+    if o.status.success() { return Ok(text(&o.stdout)) }
+    let why = [text(&o.stderr), text(&o.stdout)].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| format!("{} did not work", args[0]));
+    Err(why.lines().last().unwrap_or("").trim_start_matches("Error: ").into())
+}
+fn get(args: &[&str]) -> String { run(args).unwrap_or_default() }
+/// Starts a program that stays open after this one.
+fn open(args: &[&str]) -> Done {
+    let mut c = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("{}: {e}", args[0]))?;
+    std::thread::spawn(move || c.wait());
+    Ok(String::new())
+}
+fn done(r: Done) -> Done { r.map(|_| String::new()) }
+/// Tells the shell to read its files again. Outside the Fable session there is none, and that is fine.
+fn tell_shell(words: &[&str]) { let _ = run(&[&["fable-shell"], words].concat()); }
+fn on(v: &str) -> bool { v == "1" }
+
+pub struct Sys { pub system: Option<Connection>, cities: Vec<[String; 3]> }
+static UPDATES: Mutex<Option<Result<Vec<String>, String>>> = Mutex::new(None);
+
+impl Sys {
+    pub fn new() -> Self { Sys { system: Connection::system().ok(), cities: vec![] } }
+    fn bus(&self) -> Result<&Connection, String> { self.system.as_ref().ok_or_else(|| "The system bus cannot be reached".into()) }
+
+    pub fn read(&self, page: usize) -> Rows {
+        match PAGES[page].0 {
+            "wifi" => wifi_page(),
+            "bluetooth" => bluetooth(),
+            "appearance" => self.appearance(),
+            "display" => display(),
+            "sound" => sound(),
+            "notifications" => vec![
+                toggle("focus", "Focus", "Notifications stay away until you turn this off", conf::flag("focus", false)),
+                button("test", "Test", "Shows a notification in the Dynamic Island", "Show"),
+            ],
+            "battery" => self.battery(),
+            "input" => input(),
+            "apps" => apps(),
+            "users" => self.users(),
+            "updates" => updates(),
+            _ => about(),
+        }
+    }
+
+    /// `v` is "1" or "0" for a switch, 0..1 for a slider, the place in the list for a choice, and the answer for a button.
+    pub fn act(&mut self, id: &str, v: &str) -> Done {
+        let (id, x) = id.split_once('|').unwrap_or((id, ""));
+        let percent = || format!("{}%", (v.parse::<f32>().unwrap_or(0.) * 100.).round());
+        let pick = v.parse::<usize>().unwrap_or(0);
+        match id {
+            "wifi" => done(run(&["nmcli", "radio", "wifi", if on(v) { "on" } else { "off" }])),
+            "wifi-look" => { let _ = run(&["nmcli", "dev", "wifi", "rescan"]); Ok(String::new()) }
+            "wifi-up" => done(run(&["nmcli", "--wait", "30", "con", "up", "uuid", x])),
+            "wifi-down" => done(run(&["nmcli", "con", "down", "uuid", x])),
+            "wifi-forget" => done(run(&["nmcli", "con", "delete", "uuid", x])),
+            "wifi-open" => done(run(&["nmcli", "--wait", "30", "dev", "wifi", "connect", x])),
+            "wifi-new" => wifi::connect(self.bus()?, x, v),
+
+            "bt" => {
+                if on(v) { let _ = run(&["rfkill", "unblock", "bluetooth"]); }
+                done(run(&["bluetoothctl", "power", if on(v) { "on" } else { "off" }]))
+            }
+            "bt-scan" => { let _ = run(&["bluetoothctl", "--timeout", "8", "scan", "on"]); Ok(String::new()) }
+            "bt-up" => done(run(&["bluetoothctl", "connect", x])).map_err(|_| "It did not answer. Is it switched on and close by?".into()),
+            "bt-down" => done(run(&["bluetoothctl", "disconnect", x])),
+            "bt-forget" => done(run(&["bluetoothctl", "remove", x])),
+            "bt-pair" => {
+                run(&["bluetoothctl", "--agent", "NoInputNoOutput", "pair", x]).map_err(|_| "Pairing did not work. Put the device in pairing mode and try again.".to_owned())?;
+                let _ = run(&["bluetoothctl", "trust", x]);
+                done(run(&["bluetoothctl", "connect", x]))
+            }
+
+            "picture" => { conf::save("wallpaper", x)?; tell_shell(&["wallpaper", x]); Ok(String::new()) }
+            "picture-pick" => {
+                // Cancel is an answer too.
+                let Ok(f) = run_long(&["kdialog", "--getopenfilename", &pictures_dir().to_string_lossy(), "image/png image/jpeg"]) else { return Ok(String::new()) };
+                if f.is_empty() { Ok(f) } else { self.act(&format!("picture|{f}"), "") }
+            }
+            "dock" => { conf::save("dock-size", &format!("{}", (DOCK.0 + v.parse::<f32>().unwrap_or(0.5) * (DOCK.1 - DOCK.0)).round()))?; tell_shell(&["reload"]); Ok(String::new()) }
+            "widgets" => { conf::save("widgets", if on(v) { "on" } else { "off" })?; tell_shell(&["reload"]); Ok(String::new()) }
+            "city-find" => {
+                if v.trim().is_empty() { self.cities.clear(); return Ok(String::new()) }
+                let text = run(&["curl", "-sfG", "-m", "15", "--data-urlencode", &format!("name={}", v.trim()), "https://geocoding-api.open-meteo.com/v1/search?count=6&format=json"]).map_err(|_| "The list of cities could not be reached".to_owned())?;
+                self.cities = cities(&text);
+                if self.cities.is_empty() { Err(format!("No city called {} was found", v.trim())) } else { Ok(String::new()) }
+            }
+            "city" => {
+                let Some(c) = self.cities.get(x.parse::<usize>().unwrap_or(99)) else { return Ok(String::new()) };
+                conf::save("weather", &format!("{}\n{}\n{}", c[0].split(',').next().unwrap_or(""), c[1], c[2]))?;
+                self.cities.clear();
+                tell_shell(&["reload"]);
+                Ok(String::new())
+            }
+
+            "bright" => { hw::set_bright(self.bus()?, v.parse::<f32>().unwrap_or(1.).max(0.02)); Ok(String::new()) }
+            "mode" => { let m = modes(&screens()?, x).into_iter().nth(pick).ok_or("The screen is gone")?; done(run(&["wlr-randr", "--output", x, "--mode", &m.1])) }
+            "scale" => done(run(&["wlr-randr", "--output", x, "--scale", SCALES[pick.min(SCALES.len() - 1)].1])),
+            "turn" => done(run(&["wlr-randr", "--output", x, "--transform", TURNS[pick.min(3)].1])),
+
+            "out" => { let l = devices("sinks"); done(run(&["pactl", "set-default-sink", &l.get(pick).ok_or("It is gone")?.0])) }
+            "in" => { let l = devices("sources"); done(run(&["pactl", "set-default-source", &l.get(pick).ok_or("It is gone")?.0])) }
+            "out-vol" => done(run(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", &percent()])),
+            "in-vol" => done(run(&["pactl", "set-source-volume", "@DEFAULT_SOURCE@", &percent()])),
+            "out-mute" => done(run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", v])),
+            "in-mute" => done(run(&["pactl", "set-source-mute", "@DEFAULT_SOURCE@", v])),
+
+            "focus" => { conf::save("focus", if on(v) { "on" } else { "off" })?; tell_shell(&["reload"]); Ok(String::new()) }
+            "test" => done(run(&["notify-send", "-a", "Fable Settings", "-i", "fable-settings", "Hello from Fable OS", "This is what a notification looks like."])),
+
+            "power" => { hw::set_mode(self.system.as_ref(), hw::Mode::ALL[pick.min(2)]); if hw::mode(self.system.as_ref()) == hw::Mode::ALL[pick.min(2)] { Ok(String::new()) } else { Err("The power mode did not change".into()) } }
+            "lock" => {
+                conf::save("lock-minutes", LOCKS[pick.min(LOCKS.len() - 1)].1)?;
+                // The session starts it again with the new time.
+                let _ = run(&["pkill", "-x", "-u", &uid().to_string(), "swayidle"]);
+                Ok(String::new())
+            }
+
+            "layout" => { let l = layouts(); let mut k = conf::Keyboard::load(); k.layout = l.get(pick).ok_or("Unknown layout")?.0.clone(); k.save() }
+            "delay" => { let mut k = conf::Keyboard::load(); k.delay = (200. + v.parse::<f32>().unwrap_or(0.5) * 800.) as u32; k.save() }
+            "rate" => { let mut k = conf::Keyboard::load(); k.rate = (10. + v.parse::<f32>().unwrap_or(0.4) * 50.) as u32; k.save() }
+            "pad-natural" => conf::set_pointer(true, Field::Natural(on(v))),
+            "pad-tap" => conf::set_pointer(true, Field::Tap(on(v))),
+            "pad-typing" => conf::set_pointer(true, Field::Typing(on(v))),
+            "pad-speed" => conf::set_pointer(true, Field::Speed(v.parse::<f64>().unwrap_or(0.5) * 2. - 1.)),
+            "mouse-natural" => conf::set_pointer(false, Field::Natural(on(v))),
+            "mouse-left" => conf::set_pointer(false, Field::Left(on(v))),
+            "mouse-speed" => conf::set_pointer(false, Field::Speed(v.parse::<f64>().unwrap_or(0.5) * 2. - 1.)),
+
+            "app" => {
+                let c = CLASSES.iter().find(|c| c.0 == x).ok_or("Unknown kind of file")?;
+                let app = openers(c.1[0]).into_iter().nth(pick).ok_or("The app is gone")?;
+                for kind in c.1 { run(&["gio", "mime", kind, &app])?; }
+                Ok(String::new())
+            }
+
+            "name" => {
+                let v = v.trim();
+                if v.is_empty() { return Err("A name needs at least one letter".into()) }
+                self.account(&format!("/org/freedesktop/Accounts/User{}", uid()))?.call::<_, _, ()>("SetRealName", &(v,)).map_err(why)?;
+                Ok(String::new())
+            }
+            "password" => open(&["konsole", "--hold", "-e", "passwd"]),
+            "user-new" => {
+                let v = v.trim();
+                if !valid_user(v) { return Err("Use small letters, digits, - and _ only, starting with a letter".into()) }
+                let p = Proxy::new(self.bus()?, "org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts").map_err(why)?;
+                // 0 is an ordinary account, 1 an administrator.
+                let _: OwnedObjectPath = p.call("CreateUser", &(v, v, 0i32)).map_err(why)?;
+                open(&["konsole", "--hold", "-e", "pkexec", "passwd", v])?;
+                Ok(format!("{v} was added. Type a password for it in the terminal; the account cannot be used before that."))
+            }
+
+            "look" => { look_for_updates(); Ok(String::new()) }
+            "store" => open(&["fable-store", "updates"]),
+            "host" => {
+                let v = v.trim();
+                if v.is_empty() || v.len() > 63 || v.starts_with('-') || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Use letters, digits and - only".into()) }
+                done(run_long(&["hostnamectl", "set-hostname", v]))
+            }
+            _ => Err(format!("Nothing to do for {id}")),
+        }
+    }
+
+    fn appearance(&self) -> Rows {
+        let mut r = vec![
+            button("picture-pick", "Another picture", "PNG or JPEG", "Choose…"),
+            slider("dock", "Dock size", (conf::text("dock-size").parse().unwrap_or(42.) - DOCK.0) / (DOCK.1 - DOCK.0)).head("Desktop"),
+            toggle("widgets", "Widgets", "Clock, calendar and weather on the desktop", conf::flag("widgets", true)),
+        ];
+        let place = conf::text("weather").lines().next().unwrap_or("").to_owned();
+        r.push(button("city-find", "Weather", if place.is_empty() { "No city yet" } else { &place }, "Change…").head("Weather")
+            .ask("Which city?".into(), "The name is looked up at open-meteo.com, which also sends the forecast.", "Search", Some(""), false));
+        r.extend(self.cities.iter().enumerate().map(|(i, c)| button(&format!("city|{i}"), &c[0], "", "Use")));
+        r
+    }
+
+    fn battery(&self) -> Rows {
+        let mut r = vec![];
+        if let Some((p, charging)) = hw::battery() {
+            let up = get(&["sh", "-c", "upower -i $(upower -e | grep -m1 BAT)"]);
+            let f = |k: &str| up.lines().find_map(|l| l.trim().strip_prefix(k)?.strip_prefix(':')).map(|v| v.trim().to_owned());
+            let state = match (f("time to empty"), f("time to full")) { (Some(t), _) => format!("{t} left"), (_, Some(t)) => format!("Full in {t}"), _ if charging => "Plugged in".into(), _ => "On battery".into() };
+            r.push(info(&format!("{p}%"), &state));
+            if let Some(h) = f("capacity") { r.push(info("Health", &format!("Holds {h} of what it held when new{}", f("charge-cycles").filter(|c| c != "N/A").map_or(String::new(), |c| format!(", after {c} charges"))))) }
+        }
+        let m = hw::mode(self.system.as_ref());
+        r.push(choice("power", "Power mode", "Plus Ultra is fastest, Power saver lasts longest", hw::Mode::ALL.map(|m| m.name()), m as usize).head("Power"));
+        let now = conf::text("lock-minutes");
+        r.push(choice("lock", "Lock the screen", "When you have not touched anything for a while", LOCKS.map(|l| l.0), LOCKS.iter().position(|l| l.1 == now).unwrap_or(2)));
+        r
+    }
+
+    fn account<'a>(&'a self, path: &str) -> Result<Proxy<'a>, String> {
+        Proxy::new(self.bus()?, "org.freedesktop.Accounts", ObjectPath::try_from(path.to_owned()).map_err(|e| e.to_string())?, "org.freedesktop.Accounts.User").map_err(why)
+    }
+    fn users(&self) -> Rows {
+        let list = || -> Result<Vec<(u64, String, String, bool)>, String> {
+            let p = Proxy::new(self.bus()?, "org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts").map_err(why)?;
+            // The service only lists people who have logged in or were made with it; the own account always counts.
+            let _: Result<OwnedObjectPath, _> = p.call("FindUserById", &(uid() as i64,));
+            let l: Vec<OwnedObjectPath> = p.call("ListCachedUsers", &()).map_err(why)?;
+            l.iter().map(|u| {
+                let u = self.account(u.as_str())?;
+                Ok((u.get_property("Uid").map_err(why)?, u.get_property("UserName").map_err(why)?, u.get_property("RealName").unwrap_or_default(), u.get_property::<i32>("AccountType").unwrap_or(0) == 1))
+            }).collect()
+        };
+        let all = match list() { Ok(l) => l, Err(e) => return vec![info("Accounts cannot be read", &e)] };
+        let label = |admin: bool| if admin { "Administrator" } else { "Ordinary account" };
+        let mut r = vec![];
+        if let Some((_, user, real, admin)) = all.iter().find(|u| u.0 == uid() as u64) {
+            let real = if real.is_empty() { user } else { real };
+            r.push(button("name", real, &format!("{user}, {}", label(*admin).to_lowercase()), "Rename…").head("You").ask("Your name".into(), "Shown on the login screen. The account itself keeps its name.", "Save", Some(real), false));
+            r.push(button("password", "Password", "Opens a terminal that asks for the old and the new one", "Change…"));
+        }
+        let others: Rows = all.iter().filter(|u| u.0 != uid() as u64).map(|(_, user, real, admin)| info(if real.is_empty() { user } else { real }, &format!("{user}, {}", label(*admin).to_lowercase()))).collect();
+        r.extend(head_first(others, "Other people"));
+        r.push(button("user-new", "Another person", "Gets a home folder and settings of their own", "Add…").head(if all.len() < 2 { "Other people" } else { "" }).ask("Add an account".into(), "A short name in small letters. You then type a password for it in a terminal.", "Add", Some(""), false));
+        r
+    }
+}
+
+/// The dialogs of other programs wait for a person, so there is no time limit.
+fn run_long(args: &[&str]) -> Done {
+    let o = Command::new(args[0]).args(&args[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", args[0]))?;
+    if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().into()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("Cancelled").into()) }
+}
+fn why(e: zbus::Error) -> String {
+    match e { zbus::Error::MethodError(name, text, _) => if name.contains("PermissionDenied") || name.contains("NotAuthorized") { "This needs an administrator".into() } else { text.unwrap_or_else(|| name.to_string()) }, e => e.to_string() }
+}
+fn uid() -> u32 { unsafe { libc::getuid() } }
+fn valid_user(s: &str) -> bool { s.len() <= 32 && s.starts_with(|c: char| c.is_ascii_lowercase()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') }
+
+const DOCK: (f32, f32) = (30., 60.);
+const LOCKS: [(&str, &str); 6] = [("After 2 minutes", "2"), ("After 5 minutes", "5"), ("After 10 minutes", "10"), ("After 30 minutes", "30"), ("After 1 hour", "60"), ("Never", "0")];
+const SCALES: [(&str, &str); 5] = [("100%", "1"), ("125%", "1.25"), ("150%", "1.5"), ("175%", "1.75"), ("200%", "2")];
+const TURNS: [(&str, &str); 4] = [("Normal", "normal"), ("Turned right", "90"), ("Upside down", "180"), ("Turned left", "270")];
+/// The first kind decides which apps are offered; the choice counts for all of them.
+const CLASSES: [(&str, &[&str]); 8] = [
+    ("Web browser", &["x-scheme-handler/https", "x-scheme-handler/http", "text/html"]), ("Mail", &["x-scheme-handler/mailto"]), ("Files", &["inode/directory"]),
+    ("Pictures", &["image/jpeg", "image/png", "image/webp", "image/gif"]), ("Video", &["video/mp4", "video/x-matroska", "video/webm", "video/quicktime"]),
+    ("Music", &["audio/mpeg", "audio/flac", "audio/ogg", "audio/mp4"]), ("Text", &["text/plain"]), ("PDF", &["application/pdf"]),
+];
+
+fn wifi_page() -> Rows {
+    let state = get(&["nmcli", "-t", "-f", "WIFI-HW,WIFI", "g"]);
+    let mut r = vec![];
+    if get(&["nmcli", "-t", "-f", "TYPE,STATE", "dev"]).lines().any(|l| l.starts_with("ethernet:connected")) { r.push(info("Cable", "Connected").head("Network")) }
+    if state.is_empty() || state.starts_with("missing") { r.push(info("Wi-Fi", "This computer has no Wi-Fi, or its driver is missing").head("Wi-Fi")); return r }
+    let on = state.ends_with(":enabled");
+    r.push(toggle("wifi", "Wi-Fi", "", on));
+    if !on { return r }
+    let known = wifi::known();
+    let nets = wifi::parse(&get(&["nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list", "--rescan", "no"]));
+    if nets.is_empty() { r.push(info("Looking for networks…", "").head("Networks")) }
+    let nets: Rows = nets.into_iter().map(|n| {
+        let signal = match n.signal { 75.. => "Strong", 45.. => "Good", _ => "Weak" };
+        let id = known.iter().find(|k| k.1 == n.ssid).map(|k| k.0.as_str());
+        let (does, b) = match (id, n.active) {
+            (Some(id), true) => (format!("wifi-down|{id}"), "Disconnect"),
+            (Some(id), false) => (format!("wifi-up|{id}"), "Connect"),
+            _ if n.security.contains("802.1X") => return info(&n.ssid, "Needs a company or school login, which Fable Settings cannot do yet"),
+            _ => (format!("{}|{}", if n.security.is_empty() { "wifi-open" } else { "wifi-new" }, n.ssid), "Connect"),
+        };
+        let mut row = button(&does, &n.ssid, &format!("{signal} signal{}{}", if n.active { ", connected" } else { "" }, if n.security.is_empty() { ", not protected" } else { "" }), b);
+        if does.starts_with("wifi-new") { row = row.ask(format!("Password for {}", n.ssid), "", "Connect", Some(""), true) }
+        if id.is_some() { row = row.second("Forget", format!("Forget {}?", n.ssid), "You will need its password to connect again.") }
+        row
+    }).collect();
+    r.extend(head_first(nets, "Networks"));
+    r.push(button("wifi-look", "Not in the list?", "", "Search again"));
+    r
+}
+
+fn bluetooth() -> Rows {
+    let show = get(&["bluetoothctl", "--timeout", "3", "show"]);
+    if !show.contains("Powered:") { return vec![info("Bluetooth", "This computer has no Bluetooth, or it is switched off by a key")] }
+    let on = show.contains("Powered: yes");
+    let mut r = vec![toggle("bt", "Bluetooth", "", on)];
+    if !on { return r }
+    let (mut mine, mut near) = (vec![], vec![]);
+    for l in get(&["bluetoothctl", "devices"]).lines() {
+        let Some((mac, name)) = l.strip_prefix("Device ").and_then(|l| l.split_once(' ')) else { continue };
+        let i = get(&["bluetoothctl", "info", mac]);
+        let is = |k: &str| i.contains(&format!("{k}: yes"));
+        if is("Paired") || is("Trusted") {
+            let charge = i.lines().find_map(|l| l.trim().strip_prefix("Battery Percentage:")?.split(['(', ')']).nth(1)).map_or(String::new(), |c| format!(", battery {c}%"));
+            let (id, sub, b) = if is("Connected") { ("bt-down", format!("Connected{charge}"), "Disconnect") } else { ("bt-up", "Not connected".into(), "Connect") };
+            mine.push(button(&format!("{id}|{mac}"), name, &sub, b).second("Forget", format!("Forget {name}?"), "It has to be paired again before you can use it."));
+        } else if name.replace('-', ":") != mac { near.push(button(&format!("bt-pair|{mac}"), name, "", "Pair")) } // without a name it is only noise
+    }
+    r.extend(head_first(mine, "My devices"));
+    r.extend(head_first(near, "Nearby"));
+    r.push(button("bt-scan", "Look for devices", "Put the device in pairing mode first. This takes a few seconds.", "Search"));
+    r
+}
+
+fn screens() -> Result<Vec<Value>, String> {
+    let t = run(&["wlr-randr", "--json"])?;
+    Ok(serde_json::from_str::<Value>(&t).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default())
+}
+/// Label and wlr-randr name of each mode, best first, and whether it is the one in use.
+fn modes(screens: &[Value], name: &str) -> Vec<(String, String, bool)> {
+    let Some(s) = screens.iter().find(|s| s["name"] == name) else { return vec![] };
+    let mut l: Vec<(i64, i64, f64, bool)> = s["modes"].as_array().into_iter().flatten().filter_map(|m| Some((m["width"].as_i64()?, m["height"].as_i64()?, m["refresh"].as_f64()?, m["current"] == true))).collect();
+    l.sort_by(|a, b| (b.0 * b.1, b.2).partial_cmp(&(a.0 * a.1, a.2)).unwrap_or(std::cmp::Ordering::Equal));
+    l.into_iter().map(|(w, h, hz, now)| (format!("{w} × {h}, {} Hz", (hz * 100.).round() / 100.), format!("{w}x{h}@{hz}Hz"), now)).collect()
+}
+fn display() -> Rows {
+    let mut r = vec![];
+    if let Some((_, now, max)) = hw::backlight() { r.push(slider("bright", "Brightness", now / max)) }
+    let all = match screens() {
+        Ok(v) if !v.is_empty() => v,
+        _ => { r.push(info("Resolution and size", "Can only be changed in the Fable session")); return r }
+    };
+    for s in all.iter().filter(|s| s["enabled"] == true) {
+        let name = s["name"].as_str().unwrap_or("");
+        let m = modes(&all, name);
+        let title = if name.starts_with("eDP") { "Built-in screen".into() } else { [&s["make"], &s["model"]].iter().filter_map(|v| v.as_str()).filter(|v| *v != "Unknown").collect::<Vec<_>>().join(" ") };
+        r.push(choice(&format!("mode|{name}"), "Resolution", "", m.iter().map(|m| m.0.clone()), m.iter().position(|m| m.2).unwrap_or(0)).head(if title.is_empty() { name } else { &title }));
+        let scale = s["scale"].as_f64().unwrap_or(1.);
+        let near = |t: &str| (t.parse::<f64>().unwrap_or(1.) - scale).abs();
+        r.push(choice(&format!("scale|{name}"), "Size of everything", "", SCALES.map(|x| x.0), (0..SCALES.len()).min_by(|a, b| near(SCALES[*a].1).total_cmp(&near(SCALES[*b].1))).unwrap_or(0)));
+        r.push(choice(&format!("turn|{name}"), "Rotation", "", TURNS.map(|x| x.0), TURNS.iter().position(|t| s["transform"] == t.1).unwrap_or(0)));
+    }
+    r
+}
+
+/// Name, description, volume and mute of every output or input.
+fn devices(kind: &str) -> Vec<(String, String, f32, bool)> {
+    let v: Value = serde_json::from_str(&get(&["pactl", "-f", "json", "list", kind])).unwrap_or_default();
+    v.as_array().into_iter().flatten().filter_map(|d| {
+        let name = d["name"].as_str()?;
+        if name.ends_with(".monitor") { return None }
+        let volume = d["volume"].as_object().and_then(|v| v.values().next()).and_then(|c| c["value_percent"].as_str()?.trim_end_matches('%').parse::<f32>().ok()).unwrap_or(0.);
+        Some((name.into(), d["description"].as_str().unwrap_or(name).into(), volume / 100., d["mute"] == true))
+    }).collect()
+}
+fn sound() -> Rows {
+    let mut r = vec![];
+    for (kind, id, ask, head, none) in [("sinks", "out", "get-default-sink", "Output", "No speakers were found"), ("sources", "in", "get-default-source", "Input", "No microphone was found")] {
+        let l = devices(kind);
+        let now = get(&["pactl", ask]);
+        let Some(at) = l.iter().position(|d| d.0 == now).or(if l.is_empty() { None } else { Some(0) }) else { r.push(info(none, "").head(head)); continue };
+        r.push(choice(id, if id == "out" { "Play sound on" } else { "Record with" }, "", l.iter().map(|d| d.1.clone()), at).head(head));
+        r.push(slider(&format!("{id}-vol"), "Volume", l[at].2));
+        r.push(toggle(&format!("{id}-mute"), "Mute", "", l[at].3));
+    }
+    r
+}
+
+/// Code and name of every keyboard layout, by name.
+fn layouts() -> Vec<(String, String)> {
+    let t = fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").unwrap_or_default();
+    let mut l: Vec<(String, String)> = t.lines().skip_while(|l| *l != "! layout").skip(1).take_while(|l| !l.starts_with('!')).filter_map(|l| l.trim().split_once(' ').map(|(a, b)| (a.into(), b.trim().into()))).collect();
+    l.sort_by(|a, b| a.1.cmp(&b.1));
+    l
+}
+fn input() -> Rows {
+    let (k, l) = (conf::Keyboard::load(), layouts());
+    let (pad, mouse) = (conf::Pointer::load(true), conf::Pointer::load(false));
+    vec![
+        choice("layout", "Layout", "", l.iter().map(|x| x.1.clone()), l.iter().position(|x| x.0 == k.layout).unwrap_or(0)).head("Keyboard"),
+        slider("delay", "Wait before a held key repeats", (k.delay as f32 - 200.) / 800.),
+        slider("rate", "Speed of repeating", (k.rate as f32 - 10.) / 50.),
+        slider("pad-speed", "Pointer speed", (pad.speed as f32 + 1.) / 2.).head("Touchpad"),
+        toggle("pad-tap", "Tap to click", "", pad.tap),
+        toggle("pad-natural", "Natural scrolling", "What you see follows your fingers, as on a phone", pad.natural),
+        toggle("pad-typing", "Ignore while typing", "", pad.typing),
+        slider("mouse-speed", "Pointer speed", (mouse.speed as f32 + 1.) / 2.).head("Mouse"),
+        toggle("mouse-natural", "Natural scrolling", "", mouse.natural),
+        toggle("mouse-left", "Left-handed", "Swaps the two buttons", mouse.left),
+    ]
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    let own = std::env::var_os("XDG_DATA_HOME").map_or_else(|| conf::home().join(".local/share"), PathBuf::from);
+    std::iter::once(own).chain(std::env::var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(PathBuf::from)).collect()
+}
+/// The apps for a kind of file. The one in use comes first.
+fn openers(kind: &str) -> Vec<String> {
+    let mut l: Vec<String> = vec![];
+    for w in get(&["gio", "mime", kind]).split_whitespace().filter(|w| w.ends_with(".desktop")) { if !l.iter().any(|x| x == w) { l.push(w.into()) } }
+    l
+}
+fn app_name(id: &str) -> String {
+    let file = data_dirs().into_iter().map(|d| d.join("applications").join(id)).find(|p| p.is_file());
+    let text = file.and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines().find_map(|l| l.strip_prefix("Name=")).unwrap_or(id.trim_end_matches(".desktop")).into()
+}
+fn apps() -> Rows {
+    CLASSES.iter().map(|(name, kinds)| {
+        let l = openers(kinds[0]);
+        if l.is_empty() { info(name, "No app for this is installed") } else { choice(&format!("app|{name}"), name, "", l.iter().map(|a| app_name(a)), 0) }
+    }).collect()
+}
+
+/// Asks the servers on a thread of its own: this can take a while, and the other pages should not wait.
+fn look_for_updates() {
+    *UPDATES.lock().unwrap() = None;
+    std::thread::spawn(|| {
+        let o = Command::new("timeout").args(["90", "checkupdates", "--nocolor"]).stdin(Stdio::null()).output();
+        let system = match o {
+            // 2 means that there is nothing new.
+            Ok(o) if matches!(o.status.code(), Some(0 | 2)) => Ok(String::from_utf8_lossy(&o.stdout).lines().map(Into::into).collect()),
+            Ok(_) => Err("The update servers could not be reached".into()),
+            Err(e) => Err(format!("checkupdates: {e}")),
+        };
+        *UPDATES.lock().unwrap() = Some(system);
+    });
+}
+fn updates() -> Rows {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(look_for_updates);
+    let state = UPDATES.lock().unwrap().clone();
+    let flat = "Apps from Flathub and the AUR are in Fable Store";
+    match state {
+        None => vec![info("Checking for updates…", "")],
+        Some(Err(e)) => vec![button("look", &e, "Check your internet connection", "Try again")],
+        Some(Ok(l)) if l.is_empty() => vec![button("look", "The system is up to date", flat, "Check again")],
+        Some(Ok(l)) => {
+            let mut r = vec![button("store", &if l.len() == 1 { "1 update".into() } else { format!("{} updates", l.len()) }, flat, "Update in Fable Store")];
+            r.extend(head_first(l.iter().take(60).map(|u| { let (n, v) = u.split_once(' ').unwrap_or((u, "")); info(n, &v.replace("->", "→")) }).collect(), "What is new"));
+            if l.len() > 60 { r.push(info(&format!("and {} more", l.len() - 60), "")) }
+            r
+        }
+    }
+}
+
+fn gb(kb: f64) -> String { format!("{:.1} GB", kb * 1024. / 1e9) }
+fn about() -> Rows {
+    let read = |f: &str| fs::read_to_string(f).unwrap_or_default();
+    let find = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_start_matches([' ', '\t', ':', '=']).trim_matches('"').to_owned()).unwrap_or_default();
+    let host = read("/proc/sys/kernel/hostname").trim().to_owned();
+    let version = get(&["pacman", "-Q", "fable-session"]);
+    let gpu: Value = serde_json::from_str(&get(&["fastfetch", "-c", "none", "-s", "gpu", "--format", "json"])).unwrap_or_default();
+    let gpu: Vec<&str> = gpu[0]["result"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()).collect();
+    let mem = find(&read("/proc/meminfo"), "MemTotal").trim_end_matches(" kB").parse().unwrap_or(0.);
+    let disk = get(&["df", "-k", "--output=size,avail", "/"]);
+    let disk: Vec<f64> = disk.lines().last().unwrap_or("").split_whitespace().filter_map(|n| n.parse().ok()).collect();
+    let [maker, product] = [read("/sys/class/dmi/id/sys_vendor"), read("/sys/class/dmi/id/product_name")].map(|s| s.trim().to_owned());
+    let model = if product.starts_with(&maker) { product } else { format!("{maker} {product}") };
+    let mut r = vec![
+        info("Fable OS", &version.split_once(' ').map_or("Not installed as a package".into(), |v| format!("Version {}", v.1))),
+        info("Built on", &find(&read("/etc/os-release"), "PRETTY_NAME")),
+        info("Kernel", read("/proc/sys/kernel/osrelease").trim()),
+        button("host", "Name", &host, "Rename…").head("This computer").ask("Name of this computer".into(), "Other devices see it on the network.", "Save", Some(&host), false),
+        info("Model", &model), info("Processor", &find(&read("/proc/cpuinfo"), "model name")), info("Graphics", &gpu.join(", ")), info("Memory", &gb(mem)),
+    ];
+    if let [size, free] = disk[..] { r.push(info("Storage", &format!("{} free of {}", gb(free), gb(size)))) }
+    r.retain(|x| x.kind != Kind::Info || !x.sub.trim().is_empty());
+    r
+}
+
+/// "Name, region, country", latitude and longitude.
+fn cities(json: &str) -> Vec<[String; 3]> {
+    let v: Value = serde_json::from_str(json).unwrap_or_default();
+    v["results"].as_array().into_iter().flatten().filter_map(|c| {
+        let name: Vec<&str> = ["name", "admin1", "country"].iter().filter_map(|k| c[k].as_str()).collect();
+        Some([name.join(", "), c["latitude"].as_f64()?.to_string(), c["longitude"].as_f64()?.to_string()])
+    }).collect()
+}
+
+fn pictures_dir() -> PathBuf {
+    let t = fs::read_to_string(conf::dir().parent().unwrap_or(Path::new("/")).join("user-dirs.dirs")).unwrap_or_default();
+    let own = t.lines().find_map(|l| l.strip_prefix("XDG_PICTURES_DIR=\"")?.strip_suffix('"')).map(|v| v.strip_prefix("$HOME/").map_or(PathBuf::from(v), |r| conf::home().join(r)));
+    own.unwrap_or_else(|| conf::home().join("Pictures"))
+}
+/// The wallpapers to offer: Fable's own, the one in use, then the newest pictures. The flag marks the one in use.
+pub fn wallpapers() -> Vec<(PathBuf, bool)> {
+    let shipped = data_dirs().into_iter().map(|d| d.join("wallpapers/FableOS/contents/images/2560x1440.png")).find(|p| p.is_file());
+    let now = Some(PathBuf::from(conf::text("wallpaper"))).filter(|p| p.is_file()).or(shipped.clone());
+    let mut own: Vec<_> = fs::read_dir(pictures_dir()).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| ["png", "jpg", "jpeg"].contains(&x.to_string_lossy().to_lowercase().as_str())) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Screenshot")))
+        .collect();
+    own.sort_by_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    let mut l: Vec<PathBuf> = vec![];
+    for p in shipped.into_iter().chain(now.clone()).chain(own) { if !l.contains(&p) { l.push(p) } }
+    l.truncate(9);
+    l.into_iter().map(|p| { let here = Some(&p) == now.as_ref(); (p, here) }).collect()
+}
+
+/// Seconds between two looks at a page that changes by itself.
+pub const LOOK: Duration = Duration::from_secs(4);
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn lists_modes_best_first() {
+        let v: Vec<Value> = serde_json::from_str(r#"[{"name":"eDP-1","modes":[{"width":800,"height":600,"refresh":60.0,"current":false},{"width":1366,"height":768,"refresh":60.059,"current":true}]}]"#).unwrap();
+        assert_eq!(modes(&v, "eDP-1"), [("1366 × 768, 60.06 Hz".into(), "1366x768@60.059Hz".into(), true), ("800 × 600, 60 Hz".into(), "800x600@60Hz".into(), false)]);
+        assert!(modes(&v, "x").is_empty());
+    }
+    #[test] fn reads_cities() {
+        assert_eq!(cities(r#"{"results":[{"name":"Paris","admin1":"Ile-de-France","country":"France","latitude":48.5,"longitude":2.25}]}"#), [["Paris, Ile-de-France, France".to_owned(), "48.5".into(), "2.25".into()]]);
+        assert!(cities("no").is_empty());
+    }
+    #[test] fn checks_account_names() {
+        assert!(valid_user("asha_2"));
+        for bad in ["", "Asha", "2a", "-x", "a b", "a;b", "root:x"] { assert!(!valid_user(bad), "{bad}") }
+    }
+    #[test] fn reports_failures() {
+        assert_eq!(run(&["sh", "-c", "echo a >&2; echo 'Error: b' >&2; exit 1"]), Err("b".into()));
+        assert_eq!(run(&["echo", "a b"]), Ok("a b".into()));
+        assert!(run(&["no-such-program"]).is_err());
+    }
+}

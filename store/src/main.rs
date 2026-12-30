@@ -284,7 +284,7 @@ impl Ctx {
     }
 }
 
-fn window() -> Result<(), slint::PlatformError> {
+fn window(updates: bool) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-store")?;
     ui.set_categories(strings(CATEGORIES.iter().map(|c| c.0.into())));
@@ -310,6 +310,7 @@ fn window() -> Result<(), slint::PlatformError> {
         Some(c) if c.ui.get_busy() => { c.ui.set_status("Still working. Stopping halfway could break packages, so please wait.".into()); CloseRequestResponse::KeepWindowShown }
         _ => CloseRequestResponse::HideWindow,
     });
+    if updates { ctx.ui.set_tab(2) }
     ctx.show_list(false);
     if index::is_fresh() && !index::aur_is_old() { ctx.check_updates() } else { ctx.prepare() }
     ui.invoke_focus_search();
@@ -334,8 +335,8 @@ fn main() {
             }
             Err(_) => { eprintln!("Run `fable-store --index` first"); std::process::exit(1) }
         },
-        Some(_) => { eprintln!("Usage: fable-store [search WORDS | --index]"); std::process::exit(2) }
-        None => if let Err(e) = window() { eprintln!("Could not open the window: {e}"); std::process::exit(1) },
+        None | Some("updates") => if let Err(e) = window(!args.is_empty()) { eprintln!("Could not open the window: {e}"); std::process::exit(1) },
+        Some(_) => { eprintln!("Usage: fable-store [updates | search WORDS | --index]"); std::process::exit(2) }
     }
 }
 

@@ -1,6 +1,7 @@
 //! The shell of Fable OS. The window manager starts it, and leaving it (log out) ends the session.
 mod apps;
 mod draw;
+mod hw;
 mod panels;
 mod sys;
 
@@ -233,7 +234,8 @@ fn main() {
             menu: vec![],
             menu_at: (0., 0.),
             sure: None,
-            quiet: false,
+            quiet: apps::setting("focus") == "on",
+            cell_size: apps::dock_size(),
             open: vec![],
             flash: None,
             big: false,
@@ -352,17 +354,29 @@ impl Shell {
         self.panels.push(p);
     }
 
+    /// Adds or removes the widgets, whichever the settings and the weather ask for.
+    fn show_widgets(&mut self) {
+        const WIDGETS: [Kind; 3] = [Kind::Clock, Kind::Calendar, Kind::Weather];
+        if apps::setting("widgets") == "off" {
+            return self.panels.retain(|p| !WIDGETS.contains(&p.kind));
+        }
+        let Some(o) = self.main.clone() else { return };
+        for k in WIDGETS {
+            if !self.panels.iter().any(|p| p.kind == k) && (k != Kind::Weather || !self.ui.weather.place.is_empty()) {
+                self.add(k, &o);
+            }
+        }
+    }
+
     fn take_screen(&mut self, output: wl_output::WlOutput) {
         if let Some((w, h)) = self.outputs.info(&output).and_then(|i| i.logical_size) {
             self.ui.screen = (w as f32, h as f32);
         }
-        for k in [Kind::Bar, Kind::Dock, Kind::Island, Kind::Clock, Kind::Calendar] {
+        for k in [Kind::Bar, Kind::Dock, Kind::Island] {
             self.add(k, &output);
         }
-        if !self.ui.weather.place.is_empty() {
-            self.add(Kind::Weather, &output);
-        }
         self.main = Some(output);
+        self.show_widgets();
     }
 
     fn close(&mut self) {
@@ -484,9 +498,7 @@ impl Shell {
             }
             Msg::Weather(w) => {
                 self.ui.weather = w;
-                if let (Some(o), false) = (self.main.clone(), self.panels.iter().any(|p| p.kind == Kind::Weather)) {
-                    self.add(Kind::Weather, &o);
-                }
+                self.show_widgets();
                 self.dirty(&[Kind::Weather]);
             }
             Msg::Note(n) if self.ui.quiet => drop(self.to.send(Do::NoteClosed(n.id, false))),
@@ -531,6 +543,15 @@ impl Shell {
                             Ok(()) => self.dirty(&[Kind::Wallpaper]),
                             Err(e) => eprintln!("fable-shell: cannot save the wallpaper: {e}"),
                         }
+                    }
+                    // Fable Settings changed one of the files.
+                    "reload" => {
+                        self.ui.quiet = apps::setting("focus") == "on";
+                        self.ui.cell_size = apps::dock_size();
+                        self.resize_dock();
+                        self.dirty(&[Kind::Centre]);
+                        self.show_widgets();
+                        sys::look_at_weather();
                     }
                     "shot" => {
                         let name = rest.rsplit('/').next().unwrap_or(rest).to_owned();
@@ -579,14 +600,13 @@ impl Shell {
                     return self.close();
                 }
                 let item = |s: &str, a| (s.to_owned(), a);
-                let pick = r#"f=$(kdialog --getopenfilename "$HOME/Pictures" "image/png image/jpeg") && exec fable-shell wallpaper "$f""#;
                 self.menu(
                     (8., BAR + 4.),
                     vec![
-                        item("About This Computer", Act::Run("exec konsole --hold -e fastfetch")),
+                        item("About This Computer", Act::Run("exec fable-settings about")),
                         item("", Act::Nothing),
-                        item("System Settings…", Act::Run("exec systemsettings")),
-                        item("Wallpaper…", Act::Run(pick)),
+                        item("System Settings…", Act::Run("exec fable-settings")),
+                        item("Wallpaper…", Act::Run("exec fable-settings appearance")),
                         item("Task Manager", Act::Run("exec plasma-systemmonitor")),
                         item("", Act::Nothing),
                         item("Lock Screen", Act::Run(LOCK)),
@@ -662,6 +682,7 @@ impl Shell {
             }
             Act::Focus => {
                 self.ui.quiet = !self.ui.quiet;
+                apps::save("focus", &[if self.ui.quiet { "on" } else { "off" }.to_owned()]);
                 self.dirty(&[Kind::Centre]);
             }
             Act::Mode(m) => {

@@ -19,7 +19,14 @@ fi
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
 /usr/lib/polkit-kde-authentication-agent-1 &
 lock='pidof swaylock || swaylock -f -c 1d1e23'
-swayidle -w timeout 600 "$lock" before-sleep "$lock" lock "$lock" &
+# Fable Settings writes the minutes and stops swayidle, which then starts again with the new time. 0 is never.
+while kill -0 $$ 2>/dev/null; do
+    minutes=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/fable-os/lock-minutes" 2>/dev/null)
+    case "$minutes" in "" | *[!0-9]*) minutes=10 ;; esac
+    if [ "$minutes" -gt 0 ]; then set -- timeout $((minutes * 60)) "$lock"; else set --; fi
+    swayidle -w "$@" before-sleep "$lock" lock "$lock"
+    sleep 1
+done &
 
 # The shell ends with success only on "Log Out". After a crash it comes straight back, but not forever.
 for try in 1 2 3 4 5 6 7 8 9 10; do

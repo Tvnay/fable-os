@@ -1,0 +1,10 @@
+[Plymouth Theme]
+Name=Fable OS
+Description=The trident and a thin golden bar
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/fable
+ScriptFile=/usr/share/plymouth/themes/fable/fable.script
+Font=Adwaita Sans 12
+MonospaceFont=monospace 11

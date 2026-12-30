@@ -3,7 +3,7 @@
 # which Fable's repository will carry. Everything else is in Fable Store.
 
 # System
-base base-devel linux linux-lts mkinitcpio limine efibootmgr plymouth sudo zram-generator
+base base-devel linux linux-lts mkinitcpio grub os-prober efibootmgr plymouth sudo zram-generator
 pacman-contrib flatpak
 btrfs-progs dosfstools e2fsprogs exfatprogs ntfs-3g cryptsetup
 
@@ -17,7 +17,8 @@ cups cups-pk-helper system-config-printer gutenprint foomatic-db foomatic-db-gut
 ufw
 
 # Fable's own desktop
-fable-session fable-files fable-store fable-os
+fable-session fable-files fable-settings fable-boot fable-store fable-os
+wlr-randr accountsservice
 swaylock swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic polkit-kde-agent plasma-integration
 
 # Everyday apps

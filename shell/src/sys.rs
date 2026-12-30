@@ -5,10 +5,14 @@ use std::{
     fs,
     path::PathBuf,
     process::Command,
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
+    thread::Thread,
     time::{Duration, Instant},
 };
 use zbus::{blocking::Connection, zvariant::OwnedValue};
+
+pub use crate::hw::{Mode, battery};
+use crate::hw::{backlight, mode, out, set_bright, set_mode};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -21,60 +25,6 @@ pub struct Status {
     /// 0..1, `None` without a dimmable screen.
     pub bright: Option<f32>,
     pub mode: Mode,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Mode {
-    Saver,
-    #[default]
-    Balanced,
-    Ultra,
-}
-
-impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Saver, Mode::Balanced, Mode::Ultra];
-    pub fn name(self) -> &'static str {
-        ["Power saver", "Balanced", "Plus Ultra"][self as usize]
-    }
-    /// What power-profiles-daemon calls it.
-    fn profile(self) -> &'static str {
-        ["power-saver", "balanced", "performance"][self as usize]
-    }
-}
-
-const PROFILES: (&str, &str) = ("org.freedesktop.UPower.PowerProfiles", "/org/freedesktop/UPower/PowerProfiles");
-
-fn profiles(c: &Connection) -> Option<zbus::blocking::Proxy<'_>> {
-    zbus::blocking::Proxy::new(c, PROFILES.0, PROFILES.1, PROFILES.0).ok()
-}
-
-/// Whether power-profiles-daemon really controls this processor. Without a driver it offers no performance mode.
-fn managed(p: &zbus::blocking::Proxy) -> bool {
-    let list: Vec<HashMap<String, OwnedValue>> = p.get_property("Profiles").unwrap_or_default();
-    list.iter().any(|m| m.get("Profile").is_some_and(|v| <&str>::try_from(v) == Ok("performance")))
-}
-
-fn mode(system: Option<&Connection>) -> Mode {
-    if let Some(p) = system.and_then(profiles).filter(managed) {
-        let now: String = p.get_property("ActiveProfile").unwrap_or_default();
-        return Mode::ALL.into_iter().find(|m| m.profile() == now).unwrap_or_default();
-    }
-    let read = |f: &str| fs::read_to_string(format!("/sys/devices/system/cpu/{f}")).unwrap_or_default();
-    match (read("cpu0/cpufreq/scaling_governor").trim(), read("cpufreq/boost").trim()) {
-        ("performance", _) => Mode::Ultra,
-        (_, "0") | ("conservative", _) => Mode::Saver,
-        _ => Mode::Balanced,
-    }
-}
-
-fn set_mode(system: Option<&Connection>, m: Mode) {
-    if let Some(p) = system.and_then(profiles).filter(managed) {
-        if let Err(e) = p.set_property("ActiveProfile", m.profile()) {
-            eprintln!("fable-shell: cannot change the power mode: {e}");
-        }
-        return;
-    }
-    out(&format!("pkexec /usr/lib/fable-os/fable-power {}", ["saver", "balanced", "ultra"][m as usize]));
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -124,17 +74,6 @@ pub enum Do {
     NoteClosed(u32, bool),
 }
 
-fn out(cmd: &str) -> String {
-    let o = Command::new("timeout").args(["3", "sh", "-c", cmd]).env("LC_ALL", "C").output();
-    o.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default()
-}
-
-fn backlight() -> Option<(String, f32, f32)> {
-    let dir = fs::read_dir("/sys/class/backlight").ok()?.flatten().next()?.path();
-    let num = |f: &str| fs::read_to_string(dir.join(f)).ok()?.trim().parse::<f32>().ok();
-    Some((dir.file_name()?.to_str()?.into(), num("brightness")?, num("max_brightness")?.max(1.)))
-}
-
 /// "Volume: 0.54 [MUTED]"
 fn volume(s: &str) -> (f32, bool) {
     (s.split_whitespace().nth(1).and_then(|v| v.parse().ok()).unwrap_or(0.), s.contains("MUTED"))
@@ -153,13 +92,6 @@ fn status(system: Option<&Connection>) -> Status {
         bright: backlight().map(|(_, now, max)| now / max),
         mode: mode(system),
     }
-}
-
-/// Percent and whether it is charging; `None` on computers without a battery.
-pub fn battery() -> Option<(u8, bool)> {
-    let dir = fs::read_dir("/sys/class/power_supply").ok()?.flatten().map(|e| e.path()).find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("BAT")))?;
-    let read = |f: &str| fs::read_to_string(dir.join(f)).ok();
-    Some((read("capacity")?.trim().parse().ok()?, matches!(read("status")?.trim(), "Charging" | "Full" | "Not charging")))
 }
 
 fn worker(rx: mpsc::Receiver<Do>, tx: Sender<Msg>, session: Option<Connection>) {
@@ -208,14 +140,8 @@ fn worker(rx: mpsc::Receiver<Do>, tx: Sender<Msg>, session: Option<Connection>) 
         if let Some(v) = slide[0] {
             out(&format!("wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume @DEFAULT_AUDIO_SINK@ {v:.2}"));
         }
-        if let (Some(v), Some((name, _, max)), Some(c)) = (slide[1], backlight(), &system) {
-            let _ = c.call_method(
-                Some("org.freedesktop.login1"),
-                "/org/freedesktop/login1/session/auto",
-                Some("org.freedesktop.login1.Session"),
-                "SetBrightness",
-                &("backlight", name, (v * max).max(1.) as u32),
-            );
+        if let (Some(v), Some(c)) = (slide[1], &system) {
+            set_bright(c, v);
         }
         if look {
             let _ = tx.send(Msg::Status(status(system.as_ref())));
@@ -354,23 +280,35 @@ fn city() -> Option<[String; 3]> {
     Some([get("place")?, get("latitude")?, get("longitude")?])
 }
 
-fn watch_weather(tx: Sender<Msg>) {
-    let Some([place, lat, lon]) = city() else { return };
-    if lat.parse::<f32>().is_err() || lon.parse::<f32>().is_err() {
-        return;
+static WEATHER: OnceLock<Thread> = OnceLock::new();
+/// The city may be another one now.
+pub fn look_at_weather() {
+    if let Some(t) = WEATHER.get() {
+        t.unpark();
     }
-    let url = format!(
-        "https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto&latitude={lat}&longitude={lon}"
-    );
-    let _ = tx.send(Msg::Weather(Weather { place: place.clone(), now: None }));
+}
+
+fn watch_weather(tx: Sender<Msg>) {
+    let mut shown = String::new();
     loop {
+        let Some([place, lat, lon]) = city().filter(|c| c[1].parse::<f32>().is_ok() && c[2].parse::<f32>().is_ok()) else {
+            std::thread::park();
+            continue;
+        };
+        if place != shown {
+            shown = place.clone();
+            let _ = tx.send(Msg::Weather(Weather { place: place.clone(), now: None }));
+        }
+        let url = format!(
+            "https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto&latitude={lat}&longitude={lon}"
+        );
         let o = Command::new("curl").args(["-sfm", "15", "--", &url]).output();
         let now = o.ok().and_then(|o| forecast(&o.stdout));
         let ok = now.is_some();
         if ok {
-            let _ = tx.send(Msg::Weather(Weather { place: place.clone(), now }));
+            let _ = tx.send(Msg::Weather(Weather { place, now }));
         }
-        std::thread::sleep(Duration::from_secs(if ok { 1800 } else { 120 }));
+        std::thread::park_timeout(Duration::from_secs(if ok { 1800 } else { 120 }));
     }
 }
 
@@ -395,7 +333,7 @@ pub fn start(tx: Sender<Msg>) -> mpsc::Sender<Do> {
         std::thread::spawn(move || watch_media(c, tx));
     }
     let t = tx.clone();
-    std::thread::spawn(move || watch_weather(t));
+    let _ = WEATHER.set(std::thread::spawn(move || watch_weather(t)).thread().clone());
     std::thread::spawn(move || worker(rx, tx, session));
     to
 }

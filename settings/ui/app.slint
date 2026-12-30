@@ -1,0 +1,235 @@
+import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+
+export struct Item { id: string, head: string, title: string, sub: string, kind: int, on: bool, value: float, choices: [string], pick: int, button: string, second: string, first: bool, last: bool }
+export struct Picture { image: image, path: string, here: bool }
+
+global C {
+    out property <color> page: #1e1e21;
+    out property <color> text: #ffffff;
+    out property <color> dim: #c0c0c9;
+    out property <color> accent: #a04ba6;
+    out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #ef8a17, #3f8fd6, #6a6f7b, #55585f];
+    out property <[string]> glyphs: [
+        "M3 9.5C8 5 16 5 21 9.5M6 13C9.5 10 14.5 10 18 13M9 16.5C11 15 13 15 15 16.5M12 19.6V19.7",
+        "M7 7.5L17 16.5L12 21V3L17 7.5L7 16.5",
+        "M12 3A9 9 0 1 0 12 21C14 21 14 19 13.3 18C12.5 16.5 13.5 15 15 15H18C20 15 21 13.5 21 12C21 7 17 3 12 3M7.5 12V12.1M9.5 7.8V7.9M14.5 7.8V7.9",
+        "M3 5H21V16H3ZM9 20H15M12 16V20",
+        "M4 9.5V14.5H8L13 19V5L8 9.5ZM16.5 9C18 10.8 18 13.2 16.5 15M19 6.5C22 10 22 14 19 17.5",
+        "M6 17V11A6 6 0 0 1 18 11V17L19.5 18.5H4.5ZM10 21H14",
+        "M3 8H19V16H3ZM21.5 11V13M6 11V13M9 11V13M12 11V13",
+        "M3 6H21V18H3ZM7 10V10.1M10.3 10V10.1M13.7 10V10.1M17 10V10.1M8 14.5H16",
+        "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z",
+        "M12 4A4 4 0 1 0 12 12A4 4 0 1 0 12 4M4.500 20.5C5 13.5 19 13.5 19.5 20.5",
+        "M19 12A7 7 0 1 1 16.5 6.600M17 2.5V7H12.5",
+        "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 11V16.5M12 7.2V7.3"
+    ];
+}
+component Label inherits Text { color: C.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> enabled: true;
+    callback clicked();
+    forward-focus: f;
+    height: 28px; width: max(72px, l.preferred-width + 26px); border-radius: 8px;
+    background: strong ? (t.has-hover ? #b85fbe : C.accent) : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff24;
+    opacity: enabled ? 1 : 0.45;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
+    l := Label { x: 0; width: 100%; height: 100%; text: root.text; horizontal-alignment: center; font-weight: 600; font-size: 12.5px; }
+    f := FocusScope { enabled: root.enabled; key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.clicked(); return accept; } reject } }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component Slide inherits Rectangle {
+    in-out property <float> value;
+    in property <string> label;
+    callback moved(float);
+    function to(v: float) { if round(v * 20) != round(value * 20) { value = max(0, min(1, round(v * 20) / 20)); moved(value); } }
+    width: 210px; height: 24px;
+    accessible-role: slider; accessible-label: label; accessible-value: round(value * 100) + "%"; accessible-value-minimum: 0; accessible-value-maximum: 100;
+    accessible-action-increment => { to(value + 0.05); }
+    accessible-action-decrement => { to(value - 0.05); }
+    f := FocusScope { key-pressed(e) => {
+        if e.text == Key.RightArrow || e.text == Key.UpArrow { root.to(root.value + 0.05); return accept; }
+        if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.to(root.value - 0.05); return accept; }
+        reject
+    } }
+    Rectangle { x: 0; height: 4px; border-radius: 2px; background: #ffffff30; }
+    Rectangle { x: 0; width: (root.width - 18px) * root.value + 9px; height: 4px; border-radius: 2px; background: C.accent; }
+    Rectangle { x: (root.width - 18px) * root.value; width: 18px; height: 18px; border-radius: 9px; background: #ffffff; border-width: f.has-focus ? 3px : 0px; border-color: C.accent; }
+    t := TouchArea {
+        function follow() { root.to((self.mouse-x - 9px) / (root.width - 18px)); }
+        pointer-event(e) => { if e.kind == PointerEventKind.down { f.focus(); self.follow(); } }
+        moved => { if self.pressed { self.follow(); } }
+    }
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    callback toggled(bool);
+    width: 42px; height: 24px; border-radius: 12px; background: on ? C.accent : #ffffff30;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    animate background { duration: 140ms; }
+    accessible-role: switch; accessible-label: label; accessible-checkable: true; accessible-checked: on; accessible-action-default => { root.toggled(!root.on); }
+    Rectangle { x: root.on ? 20px : 2px; y: 2px; width: 20px; height: 20px; border-radius: 10px; background: #ffffff; animate x { duration: 140ms; easing: ease-out; } }
+    f := FocusScope { key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.toggled(!root.on); return accept; } reject } }
+    TouchArea { clicked => { root.toggled(!root.on); } }
+}
+
+component Line inherits Rectangle {
+    in property <Item> it;
+    in property <bool> busy;
+    callback change(string);
+    callback press(int);
+    // The controls keep their own state while they are used; these bring it back in step with the system.
+    property <int> pick: it.pick;
+    property <float> value: it.value;
+    background: #ffffff10;
+    border-top-left-radius: it.first ? 11px : 0px; border-top-right-radius: self.border-top-left-radius;
+    border-bottom-left-radius: it.last ? 11px : 0px; border-bottom-right-radius: self.border-bottom-left-radius;
+    if !root.it.last: Rectangle { x: 14px; y: parent.height - 1px; width: parent.width - 14px; height: 1px; background: #ffffff14; }
+    HorizontalLayout {
+        padding-left: 14px; padding-right: 12px; padding-top: 7px; padding-bottom: 7px; spacing: 12px;
+        VerticalLayout {
+            horizontal-stretch: 1; alignment: center; spacing: 2px; min-width: 120px;
+            Label { text: root.it.title; min-height: 20px; }
+            if root.it.sub != "" && root.it.kind != 0: Text { text: root.it.sub; color: C.dim; font-size: 11.5px; wrap: word-wrap; }
+        }
+        if root.it.kind == 0 && root.it.sub != "": VerticalLayout { alignment: center; max-width: 380px; min-height: 28px; Text { text: root.it.sub; color: C.dim; font-size: 12.5px; wrap: word-wrap; horizontal-alignment: right; vertical-alignment: center; } }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 8px;
+                if root.it.kind == 1: Switch { on: root.it.on; label: root.it.title; toggled(v) => { root.change(v ? "1" : "0"); } }
+                if root.it.kind == 2: Slide {
+                    value: root.it.value; label: root.it.title;
+                    property <float> now: root.value; changed now => { self.value = self.now; }
+                    moved(v) => { root.change(v); }
+                }
+                if root.it.kind == 3: ComboBox {
+                    width: 250px; model: root.it.choices; current-index: root.it.pick; accessible-label: root.it.title;
+                    property <int> now: root.pick; changed now => { self.current-index = self.now; }
+                    selected => { root.change(self.current-index); }
+                }
+                if root.it.kind == 4 && root.it.second != "": Btn { text: root.it.second; enabled: !root.busy; clicked => { root.press(1); } }
+                if root.it.kind == 4: Btn { text: root.it.button; enabled: !root.busy; clicked => { root.press(0); } }
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    title: "Fable Settings"; icon: @image-url("settings.svg");
+    preferred-width: 860px; preferred-height: 540px; min-width: 640px; min-height: 380px;
+    background: C.page; default-font-size: 13px;
+    in property <[string]> pages;
+    in-out property <int> page;
+    in property <[Item]> items;
+    in property <[Picture]> pictures;
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> failed;
+    in property <string> ask;
+    in property <string> ask-text;
+    in property <string> ask-button;
+    in property <string> ask-other: "Cancel";
+    in property <bool> ask-field;
+    in property <bool> ask-secret;
+    callback show(int);
+    callback change(int, string);
+    callback press(int, int);
+    callback picture(string);
+    callback answer(bool, string);
+    public function top() { view.content-y = 0; }
+    public function ask-focus(text: string) { field.text = text; if root.ask-field { field.focus(); field.select-all(); } else { yes.focus(); } }
+
+    HorizontalLayout {
+        Rectangle {
+            width: 196px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+            FocusScope {
+                accessible-role: list; accessible-label: "Pages";
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow && root.page < root.pages.length - 1 { root.show(root.page + 1); return accept; }
+                    if e.text == Key.UpArrow && root.page > 0 { root.show(root.page - 1); return accept; }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 9px; padding-top: 12px; alignment: start; spacing: 2px;
+                    for name[i] in root.pages: Rectangle {
+                        height: 32px; border-radius: 8px; background: i == root.page ? #ffffff33 : t.has-hover ? #ffffff18 : transparent;
+                        accessible-role: list-item; accessible-label: name; accessible-item-selected: i == root.page; accessible-action-default => { root.show(i); }
+                        t := TouchArea { clicked => { root.show(i); } }
+                        HorizontalLayout {
+                            padding-left: 7px; spacing: 9px;
+                            VerticalLayout { alignment: center; Rectangle { width: 22px; height: 22px; border-radius: 6px; background: C.tiles[i];
+                                Path { width: 14px; height: 14px; viewbox-width: 24; viewbox-height: 24; stroke: #ffffff; stroke-width: 1.5px; commands: C.glyphs[i]; } } }
+                            Label { text: name; }
+                        }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            view := ScrollView {
+                vertical-stretch: 1; horizontal-stretch: 1;
+                content-width: self.visible-width; content-height: body.preferred-height;
+                body := VerticalLayout {
+                    width: view.visible-width; padding: 20px; padding-top: 16px; alignment: start;
+                    HorizontalLayout {
+                        spacing: 12px; padding-bottom: 12px;
+                        if root.page == root.pages.length - 1: Image { source: @image-url("trident.svg"); width: 34px; height: 34px; }
+                        Text { text: root.pages[root.page]; color: C.text; font-size: 22px; font-weight: 700; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
+                    }
+                    if root.pictures.length > 0: VerticalLayout {
+                        spacing: 10px; padding-bottom: 12px;
+                        for y in ceil(root.pictures.length / 3): HorizontalLayout {
+                            spacing: 10px; property <length> w: (view.visible-width - 60px) / 3;
+                            for x in min(3, root.pictures.length - y * 3): Rectangle {
+                                property <Picture> p: root.pictures[y * 3 + x];
+                                width: parent.w; height: parent.w * 0.5625; border-radius: 10px; clip: true; background: #ffffff14;
+                                accessible-role: button; accessible-label: "Wallpaper " + p.path; accessible-item-selected: p.here; accessible-action-default => { root.picture(p.path); }
+                                Image { width: 100%; height: 100%; source: p.image; image-fit: cover; }
+                                Rectangle { border-radius: 10px; border-width: p.here ? 3px : pt.has-hover ? 2px : 0px; border-color: p.here ? #ffffff : #ffffff90; }
+                                pt := TouchArea { clicked => { root.picture(p.path); } }
+                            }
+                            Rectangle { }
+                        }
+                    }
+                    for it[i] in root.items: VerticalLayout {
+                        if it.head != "": Label { height: i == 0 && root.pictures.length == 0 ? 24px : 40px; text: it.head; font-weight: 600; font-size: 12px; color: C.dim; vertical-alignment: bottom; }
+                        if it.head != "": Rectangle { height: 6px; }
+                        Line { it: it; busy: root.busy; change(v) => { root.change(i, v); } press(b) => { root.press(i, b); } }
+                    }
+                    Rectangle { height: 12px; }
+                }
+            }
+            if root.status != "": Rectangle {
+                background: root.failed ? #6e2a2a : #37373b;
+                HorizontalLayout { padding: 9px; padding-left: 20px; padding-right: 20px; Text { text: root.status; color: C.text; font-size: 12.5px; wrap: word-wrap; accessible-role: text; accessible-label: self.text; } }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.ask != ""; background: #00000090;
+        TouchArea { scroll-event(e) => { accept } }
+        Rectangle {
+            width: min(400px, parent.width - 40px); height: box.preferred-height; border-radius: 14px; background: #303035; border-width: 1px; border-color: #ffffff2e;
+            accessible-role: groupbox; accessible-label: root.ask;
+            box := VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: root.ask; color: C.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                if root.ask-text != "": Text { text: root.ask-text; color: C.dim; font-size: 12.5px; wrap: word-wrap; }
+                field := LineEdit { visible: root.ask-field; height: root.ask-field ? 32px : 0px; input-type: root.ask-secret ? InputType.password : InputType.text; accessible-label: root.ask; accepted(t) => { root.answer(true, t); }
+                    key-pressed(e) => { if e.text == Key.Escape { root.answer(false, ""); return accept; } reject } }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    no := Btn { text: root.ask-other; clicked => { root.answer(false, ""); } }
+                    yes := Btn { strong: true; text: root.ask-button; clicked => { root.answer(true, field.text); } }
+                }
+            }
+        }
+    }
+}

@@ -92,10 +92,19 @@ pub fn run(cmd: &str) {
     }
 }
 
+/// The size of an icon in the dock. The file can be edited by hand, so anything is possible in it.
+pub fn dock_size() -> f32 {
+    setting("dock-size").parse::<f32>().ok().filter(|n| n.is_finite()).unwrap_or(42.).clamp(30., 60.)
+}
+
+/// One of the small files that Fable Settings writes.
+pub fn setting(name: &str) -> String {
+    fs::read_to_string(config().join("fable-os").join(name)).unwrap_or_default().trim().into()
+}
 fn list(name: &str) -> Option<Vec<String>> {
     Some(fs::read_to_string(config().join("fable-os").join(name)).ok()?.lines().filter(|l| !l.is_empty()).map(Into::into).collect())
 }
-fn save(name: &str, ids: &[String]) {
+pub fn save(name: &str, ids: &[String]) {
     let dir = config().join("fable-os");
     let r = fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join(name), ids.join("\n") + "\n"));
     if let Err(e) = r {
@@ -110,6 +119,7 @@ fn plasma_dock(text: &str) -> Vec<String> {
         .filter_map(|l| match l {
             "preferred://browser" => Some("brave-browser".into()),
             "preferred://filemanager" | "applications:org.kde.dolphin.desktop" => Some("fable-files".into()),
+            "applications:systemsettings.desktop" => Some("fable-settings".into()),
             l => Some(l.strip_prefix("applications:")?.strip_suffix(".desktop")?.into()),
         })
         .collect()
@@ -122,11 +132,11 @@ impl Apps {
         let installed = |ids: &[&str]| ids.iter().filter(|i| a.get(i).is_some()).map(|i| i.to_string()).collect::<Vec<_>>();
         let dock = list("dock").unwrap_or_else(|| {
             let old = fs::read_to_string(config().join("plasma-org.kde.plasma.desktop-appletsrc")).map(|t| plasma_dock(&t)).unwrap_or_default();
-            if old.is_empty() { installed(&["fable-files", "brave-browser", "org.kde.konsole", "fable-store"]) } else { old }
+            if old.is_empty() { installed(&["fable-files", "brave-browser", "org.kde.konsole", "fable-store", "fable-settings"]) } else { old }
         });
         let start = list("start").unwrap_or_else(|| {
             let mut s = installed(&[
-                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-store", "org.kde.konsole", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
+                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-store", "fable-settings", "org.kde.konsole", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
                 "org.mozilla.Thunderbird", "discord", "org.kde.gwenview", "org.kde.haruna", "vlc", "org.kde.kcalc", "org.kde.okular",
             ]);
             s.truncate(14);
@@ -213,7 +223,7 @@ impl Apps {
 
 fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
     // Drawn as a tile already, or an icon the user wants untouched.
-    const OWN: [&str; 5] = ["brave-browser", "brave-desktop", "fable-store", "fable-files", "echo-music"];
+    const OWN: [&str; 6] = ["brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "echo-music"];
     let look = if OWN.contains(&name) { Look::Plain } else { Look::Tile };
     if name.starts_with('/') {
         return Path::new(name).exists().then(|| (name.into(), look));

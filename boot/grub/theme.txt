@@ -1,0 +1,55 @@
+# Fable OS boot menu
+title-text: ""
+desktop-image: "background.png"
+desktop-image-scale-method: "crop"
+desktop-color: "#120d14"
+terminal-left: "10%"
+terminal-top: "10%"
+terminal-width: "80%"
+terminal-height: "80%"
+terminal-border: "0"
+
++ image {
+    left = 50%-64
+    top = 14%
+    width = 128
+    height = 128
+    file = "logo.png"
+}
++ boot_menu {
+    left = 50%-240
+    top = 14%+176
+    width = 480
+    height = 48%
+    item_font = "Fable Regular 20"
+    item_color = "#c9c0c6"
+    selected_item_color = "#ffffff"
+    item_height = 24
+    item_padding = 8
+    item_spacing = 30
+    icon_width = 0
+    icon_height = 0
+    item_icon_space = 0
+    item_pixmap_style = "item_*.png"
+    selected_item_pixmap_style = "select_*.png"
+    scrollbar = false
+}
++ label {
+    id = "__timeout__"
+    left = 0
+    top = 91%
+    width = 100%
+    align = "center"
+    font = "Fable Regular 14"
+    color = "#ffd98a"
+    text = "Starting in %d seconds"
+}
++ label {
+    left = 0
+    top = 91%+24
+    width = 100%
+    align = "center"
+    font = "Fable Regular 14"
+    color = "#a89ba4"
+    text = "↑ ↓ to choose, Enter to start, E to edit"
+}

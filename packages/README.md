@@ -4,6 +4,8 @@
 | --- | --- |
 | `fable-session` | Fable OS as its own entry on the login screen: window manager, shell and power modes, all in Rust |
 | `fable-files` | Fable Files, the file manager |
+| `fable-settings` | Fable Settings |
+| `fable-boot` | The GRUB menu and the loading screen. Installing it changes nothing at startup until you switch it on, see [`boot/`](../boot/). |
 | `fable-art` | The icons, wallpaper and colours both desktops share |
 | `fable-desktop` | Themes, widgets, icons and the `fable-desktop on` / `off` command. Installing it changes nobody's desktop until they run it. |
 | `fable-lens` | The KWin effect. A pacman hook compiles it for your KWin when it is installed and after every KWin update. |

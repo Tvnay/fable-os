@@ -1,8 +1,8 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-os)
-pkgver=0.2.0
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-boot fable-os)
+pkgver=0.3.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
@@ -21,6 +21,7 @@ build() {
     _generic
     (cd "$_src/store" && cargo build --release --locked)
     (cd "$_src/files" && cargo build --release --locked)
+    (cd "$_src/settings" && cargo build --release --locked)
     (cd "$_src/shell" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
@@ -29,6 +30,7 @@ check() {
     _generic
     (cd "$_src/store" && cargo test --release --locked)
     (cd "$_src/files" && cargo test --release --locked)
+    (cd "$_src/settings" && cargo test --release --locked)
     (cd "$_src/shell" && cargo test --release --locked)
 }
 
@@ -50,10 +52,10 @@ package_fable-art() {
 package_fable-session() {
     pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu and control centre in Rust'
     license=(GPL-3.0-only)
-    depends=("fable-art=$pkgver" "fable-files=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
+    depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
         networkmanager bluez-utils wireplumber power-profiles-daemon curl xdg-utils xdg-user-dirs
         polkit polkit-kde-agent swaylock swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
-    optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'systemsettings: settings' 'plasma-systemmonitor: task manager')
+    optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'plasma-systemmonitor: task manager')
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/cosmic-comp" "$f/fable-wm"
     install -m755 "$t/fable-power" "$f/"
@@ -117,11 +119,35 @@ package_fable-files() {
     install -Dm644 "$_src/files/ui/files.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-files.svg"
 }
 
+package_fable-settings() {
+    pkgdesc='Settings of Fable OS: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, users and updates'
+    license=(GPL-3.0-only)
+    depends=(networkmanager bluez-utils libpulse wlr-randr accountsservice upower pacman-contrib glib2 curl libnotify xkeyboard-config
+        kdialog konsole fastfetch polkit fontconfig libgcc glibc)
+    optdepends=('fable-store: install the updates it finds')
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-settings" "$pkgdir/usr/bin/fable-settings"
+    install -Dm644 "$_src/settings/fable-settings.desktop" "$pkgdir/usr/share/applications/fable-settings.desktop"
+    install -Dm644 "$_src/settings/ui/settings.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-settings.svg"
+}
+
+package_fable-boot() {
+    pkgdesc='Boot menu (GRUB) and loading screen (Plymouth) of Fable OS'
+    arch=(any)
+    license=(MIT)
+    depends=(plymouth adwaita-fonts)
+    optdepends=('grub: the boot menu' 'os-prober: Windows and other systems in the boot menu')
+    backup=(etc/default/grub.d/fable.cfg)
+    install -Dm644 -t "$pkgdir/usr/share/plymouth/themes/fable" "$_src"/boot/plymouth/*
+    install -Dm644 -t "$pkgdir/usr/share/grub/themes/fable" "$_src"/boot/grub/*
+    install -Dm644 "$_src/boot/fable.cfg" "$pkgdir/etc/default/grub.d/fable.cfg"
+    install -Dm644 "$_src/desktop/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
 package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" brave-bin fish fastfetch konsole systemsettings base-devel)
+    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" brave-bin fish fastfetch konsole base-devel)
     backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc etc/xdg/konsolerc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
     install -Dm644 "$_src/desktop/terminal/config.jsonc" "$pkgdir/etc/xdg/fastfetch/config.jsonc"

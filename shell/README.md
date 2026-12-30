@@ -15,9 +15,11 @@ Everything on the screen that is not a window: bar, dock, Dynamic Island, Start 
 
 In `~/.config/fable-os/`: `dock`, `start` and `recent` (one app per line), `wallpaper` (path of a picture), and `weather` (three lines: name, latitude, longitude). Without a `weather` file it uses the city set in the Plasma version, or shows no weather. The forecast comes from open-meteo.com, which receives the coordinates.
 
+[Fable Settings](../settings/) writes these too: `dock-size` (30 to 60), `widgets` and `focus` (`on` or `off`), and `lock-minutes` (0 is never).
+
 ## Commands
 
-`fable-shell` starts it. With a word it talks to the running one, which is how the keyboard shortcuts work: `start`, `centre`, `menu`, `switch`, `lock`, `screenshot`, `volume-up`, `volume-down`, `mute`, `bright-up`, `bright-down`, `play`, `next`, `previous`, `wallpaper FILE`.
+`fable-shell` starts it. With a word it talks to the running one, which is how the keyboard shortcuts work: `start`, `centre`, `menu`, `switch`, `lock`, `screenshot`, `volume-up`, `volume-down`, `mute`, `bright-up`, `bright-down`, `play`, `next`, `previous`, `wallpaper FILE`, `reload` (read the files above again).
 
 ## Power modes
 
@@ -31,4 +33,4 @@ If power-profiles-daemon has a performance mode, the shell uses its three modes.
 
 ## Not there yet
 
-A settings app, a list of earlier notifications, buttons in notifications, album covers from the web, panels on more than one screen, and screen reader support.
+A list of earlier notifications, buttons in notifications, album covers from the web, panels on more than one screen, and screen reader support.

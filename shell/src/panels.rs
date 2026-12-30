@@ -104,6 +104,8 @@ pub struct Ui {
     /// The power action waiting for its second click.
     pub sure: Option<&'static str>,
     pub quiet: bool,
+    /// How big an icon in the dock may be.
+    pub cell_size: f32,
     pub open: Vec<Kind>,
     pub flash: Option<(Flash, Instant)>,
     pub big: bool,
@@ -139,7 +141,7 @@ impl Ui {
 
     fn cell(&self) -> f32 {
         let n = self.tiles().len() as f32 + 2.;
-        ((self.screen.0 - 60. - n * GAP) / n).min(42.)
+        ((self.screen.0 - 60. - n * GAP) / n).min(self.cell_size)
     }
     /// The glass part of the dock.
     pub fn slab(&self) -> (f32, f32) {
