@@ -2,12 +2,16 @@ import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct Item { id: string, head: string, title: string, sub: string, kind: int, on: bool, value: float, choices: [string], pick: int, button: string, second: string, first: bool, last: bool }
 export struct Picture { image: image, path: string, here: bool }
+export struct Look { image: image, id: string, name: string, accent: color, here: bool }
 
-global C {
+export global C {
     out property <color> page: #1e1e21;
     out property <color> text: #ffffff;
     out property <color> dim: #c0c0c9;
-    out property <color> accent: #a04ba6;
+    in property <color> accent: #a04ba6;
+    in property <color> side-top: #63333d;
+    in property <color> side-middle: #46263f;
+    in property <color> side-low: #34213a;
     out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #ef8a17, #3f8fd6, #6a6f7b, #55585f];
     out property <[string]> glyphs: [
         "M3 9.5C8 5 16 5 21 9.5M6 13C9.5 10 14.5 10 18 13M9 16.5C11 15 13 15 15 16.5M12 19.6V19.7",
@@ -33,7 +37,7 @@ component Btn inherits Rectangle {
     callback clicked();
     forward-focus: f;
     height: 28px; width: max(72px, l.preferred-width + 26px); border-radius: 8px;
-    background: strong ? (t.has-hover ? #b85fbe : C.accent) : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff24;
+    background: strong ? (t.has-hover ? C.accent.brighter(0.25) : C.accent) : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff24;
     opacity: enabled ? 1 : 0.45;
     border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
     accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
@@ -128,6 +132,7 @@ export component App inherits Window {
     in-out property <int> page;
     in property <[Item]> items;
     in property <[Picture]> pictures;
+    in property <[Look]> looks;
     in property <bool> busy;
     in property <string> status;
     in property <bool> failed;
@@ -141,13 +146,14 @@ export component App inherits Window {
     callback change(int, string);
     callback press(int, int);
     callback picture(string);
+    callback look(string);
     callback answer(bool, string);
     public function top() { view.content-y = 0; }
     public function ask-focus(text: string) { field.text = text; if root.ask-field { field.focus(); field.select-all(); } else { yes.focus(); } }
 
     HorizontalLayout {
         Rectangle {
-            width: 196px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+            width: 196px; background: @linear-gradient(180deg, C.side-top, C.side-middle 60%, C.side-low);
             FocusScope {
                 accessible-role: list; accessible-label: "Pages";
                 key-pressed(e) => {
@@ -183,6 +189,24 @@ export component App inherits Window {
                         if root.page == root.pages.length - 1: Image { source: @image-url("trident.svg"); width: 34px; height: 34px; }
                         Text { text: root.pages[root.page]; color: C.text; font-size: 22px; font-weight: 700; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
                     }
+                    if root.looks.length > 0: Label { height: 24px; text: "Theme"; font-weight: 600; font-size: 12px; color: C.dim; vertical-alignment: TextVerticalAlignment.top; }
+                    if root.looks.length > 0: HorizontalLayout {
+                        spacing: 10px; padding-bottom: 14px;
+                        for l in root.looks: VerticalLayout {
+                            spacing: 5px;
+                            Rectangle {
+                                width: (view.visible-width - 90px) / 6; height: self.width * 0.62; border-radius: 9px; clip: true; background: #ffffff14;
+                                accessible-role: button; accessible-label: l.name + " theme"; accessible-item-selected: l.here; accessible-action-default => { root.look(l.id); }
+                                Image { width: 100%; height: 100%; source: l.image; image-fit: cover; }
+                                Rectangle { x: parent.width - 22px; y: parent.height - 22px; width: 15px; height: 15px; border-radius: 7.5px; background: l.accent; border-width: 1.5px; border-color: #ffffff; }
+                                Rectangle { border-radius: 9px; border-width: l.here ? 3px : lf.has-focus || lt.has-hover ? 2px : 0px; border-color: l.here ? #ffffff : #ffffff90; }
+                                lf := FocusScope { key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.look(l.id); return accept; } reject } }
+                                lt := TouchArea { clicked => { root.look(l.id); } }
+                            }
+                            Label { text: l.name; font-size: 11.5px; font-weight: l.here ? 700 : 400; horizontal-alignment: center; }
+                        }
+                    }
+                    if root.pictures.length > 0: Label { height: 24px; text: "Wallpaper"; font-weight: 600; font-size: 12px; color: C.dim; vertical-alignment: TextVerticalAlignment.top; }
                     if root.pictures.length > 0: VerticalLayout {
                         spacing: 10px; padding-bottom: 12px;
                         for y in ceil(root.pictures.length / 3): HorizontalLayout {

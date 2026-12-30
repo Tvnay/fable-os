@@ -1,4 +1,7 @@
 mod ops;
+#[allow(dead_code)] // the shell uses the rest
+#[path = "../../shell/src/theme.rs"]
+mod theme;
 
 use ops::{Clash, Drive, Item, Res, Sort};
 use slint::{ComponentHandle, DataTransfer, Image, Model, ModelRc, SharedString, VecModel, platform::Key};
@@ -24,6 +27,13 @@ struct Ctx { ui: App, s: RefCell<State>, stop: Arc<AtomicBool> }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
 
 /// Runs on the window's thread, from any thread.
+fn colours(ui: &App, t: &theme::Theme) {
+    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
+    c.set_accent(of(t.accent));
+    c.set_side_top(of(t.side[0]));
+    c.set_side_middle(of(t.side[1]));
+    c.set_side_low(of(t.side[2]));
+}
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || { let ctx = CTX.with_borrow(|c| c.clone()); if let Some(c) = ctx { f(&c) } });
 }
@@ -531,6 +541,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-files")?;
+    colours(&ui, theme::current());
+    theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
     ui.set_dots(ModelRc::new(VecModel::from_iter(["none", "#ff5f57", "#ff9f0a", "#ffd60a", "#32d74b", "#0a84ff", "#bf5af2", "#98989d"].map(|c| svg(&format!("<circle cx='12' cy='12' r='8' fill='{c}'/>"))))));
     // A drag needs something to carry before the press; what is dropped is the selection.
     let mut d = DataTransfer::default();

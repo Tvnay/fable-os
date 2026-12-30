@@ -41,7 +41,7 @@ Or for your user only, without root:
 1. Desktop: done, first version
 2. Fable Store: done, first version
 3. System packages: done, first version. Next: a package repository, so updates arrive with `pacman -Syu`
-4. Fable's own desktop in Rust: first version, as a separate login. Fable Settings, boot menu and loading screen: done, first version. Next: a lock and login screen, and a terminal
+4. Fable's own desktop in Rust: first version, as a separate login. Fable Settings with themes, lock screen, boot menu and loading screen: done, first version. Next: a login screen and a terminal
 5. An installable OS image on plain Arch
 
 This is an early project, tested on one laptop with Plasma 6.8. Read what the scripts do before you run them.

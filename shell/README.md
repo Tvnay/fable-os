@@ -2,7 +2,7 @@
 
 ![The Fable OS session](../docs/session.png)
 
-Everything on the screen that is not a window: bar, dock, Dynamic Island, Start menu, control centre, menus, widgets, wallpaper and notifications. One Rust program of about 2,800 lines, without a GUI toolkit: every panel is an SVG drawn with [resvg](https://github.com/linebender/resvg) and shown through the layer-shell protocol. The glass itself comes from the [window manager](../wm/).
+Everything on the screen that is not a window: bar, dock, Dynamic Island, Start menu, control centre, menus, widgets, wallpaper and notifications. About 3,700 lines of Rust, without a GUI toolkit: every panel is an SVG drawn with [resvg](https://github.com/linebender/resvg) and shown through the layer-shell protocol. The glass itself comes from the [window manager](../wm/).
 
 | | |
 | --- | --- |
@@ -13,13 +13,23 @@ Everything on the screen that is not a window: bar, dock, Dynamic Island, Start 
 
 ## Files it uses
 
-In `~/.config/fable-os/`: `dock`, `start` and `recent` (one app per line), `wallpaper` (path of a picture), and `weather` (three lines: name, latitude, longitude). Without a `weather` file it uses the city set in the Plasma version, or shows no weather. The forecast comes from open-meteo.com, which receives the coordinates.
+In `~/.config/fable-os/`: `dock`, `start` and `recent` (one app per line), `theme` (`fable`, `ocean`, `forest`, `sunset`, `rose` or `graphite`), `wallpaper` (path of a picture; without one the theme brings its own), and `weather` (three lines: name, latitude, longitude). Without a `weather` file it uses the city set in the Plasma version, or shows no weather. The forecast comes from open-meteo.com, which receives the coordinates.
 
 [Fable Settings](../settings/) writes these too: `dock-size` (30 to 60), `widgets` and `focus` (`on` or `off`), and `lock-minutes` (0 is never).
 
 ## Commands
 
 `fable-shell` starts it. With a word it talks to the running one, which is how the keyboard shortcuts work: `start`, `centre`, `menu`, `switch`, `lock`, `screenshot`, `volume-up`, `volume-down`, `mute`, `bright-up`, `bright-down`, `play`, `next`, `previous`, `wallpaper FILE`, `reload` (read the files above again).
+
+## Lock screen
+
+![The lock screen](../docs/lock-screen.png)
+
+`fable-lock` locks the session, also before sleep and after the time chosen in Fable Settings. The window manager keeps everything locked until the right password comes, even if this program crashes; it then starts again by itself.
+
+- The password is checked by the system, the same way as at login (`/etc/pam.d/fable-lock`). Arch blocks an account for ten minutes after three wrong passwords; the lock screen says so.
+- The password stays in memory that is never swapped to disk and cannot be read by the user's other programs, and is wiped after the check.
+- Your picture comes from `~/.face` or from the system's account settings.
 
 ## Power modes
 

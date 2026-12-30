@@ -2,12 +2,12 @@
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
 pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-boot fable-os)
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
-makedepends=(rust git clang breeze-icons pacman seatd libinput libdisplay-info mesa libxkbcommon pixman)
+makedepends=(rust git clang breeze-icons pacman pam seatd libinput libdisplay-info mesa libxkbcommon pixman)
 options=(!debug !lto)
 _src=$startdir/..
 
@@ -35,7 +35,7 @@ check() {
 }
 
 package_fable-art() {
-    pkgdesc='Icons, wallpaper and colours of Fable OS'
+    pkgdesc='Icons, wallpapers and colours of Fable OS'
     arch=(any)
     license=(MIT)
     depends=(hicolor-icon-theme breeze-icons)
@@ -50,16 +50,18 @@ package_fable-art() {
 }
 
 package_fable-session() {
-    pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu and control centre in Rust'
+    pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu, control centre and lock screen in Rust'
     license=(GPL-3.0-only)
     depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
         networkmanager bluez-utils wireplumber power-profiles-daemon curl xdg-utils xdg-user-dirs
-        polkit polkit-kde-agent swaylock swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
+        polkit polkit-kde-agent pam swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
     optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'plasma-systemmonitor: task manager')
+    backup=(etc/pam.d/fable-lock)
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/cosmic-comp" "$f/fable-wm"
     install -m755 "$t/fable-power" "$f/"
-    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$_src/session/fable-session"
+    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$_src/session/fable-session"
+    install -Dm644 "$_src/session/fable-lock.pam" "$pkgdir/etc/pam.d/fable-lock"
     mkdir -p "$d/xdg"
     cp -r "$_src/wm/defaults/cosmic" "$d/"
     { cat "$_src/desktop/color-schemes/FableOS.colors"; printf '\n[Icons]\nTheme=FableOS\n'; } > "$d/xdg/kdeglobals"

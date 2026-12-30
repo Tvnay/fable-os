@@ -8,6 +8,7 @@ The settings of Fable OS in one Rust program: Wi-Fi, Bluetooth, Appearance, Disp
 
 ## Good to know
 
+- A theme on the Appearance page sets the accent colour, the sidebars and the wallpaper. The desktop, Settings, Files and the Store follow at once. KDE apps keep their colours.
 - A new resolution, size or rotation goes back by itself after 15 seconds unless you press Keep, so a black screen fixes itself.
 - Wi-Fi passwords go straight to NetworkManager, never onto a command line where other programs could read them.
 - Passwords of users are changed in a terminal by `passwd`. Fable Settings never sees them.

@@ -4,13 +4,16 @@ export struct Row { icon: image, name: string, stem: string, ending: string, siz
 export struct Place { name: string, icon: image, drive: bool, mounted: bool, eject: bool, here: bool }
 export struct Side { rows: [Row], tabs: [string], tab: int, crumbs: [string], sort: int, down: bool, foot: string, empty: string }
 
-global C {
+export global C {
     out property <color> page: #1e1e21;
     out property <color> bar: #37373b;
     out property <color> line: #00000070;
     out property <color> text: #ffffff;
     out property <color> dim: #c9c9d1;
-    out property <color> accent: #8d3a92;
+    in property <color> accent: #a04ba6;
+    in property <color> side-top: #63333d;
+    in property <color> side-middle: #46263f;
+    in property <color> side-low: #34213a;
     out property <[color]> labels: [transparent, #ff5f57, #ff9f0a, #ffd60a, #32d74b, #0a84ff, #bf5af2, #98989d];
 }
 component Label inherits Text { color: C.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
@@ -41,7 +44,7 @@ component Key-button inherits Rectangle {
     in property <bool> strong;
     callback clicked();
     height: 24px; border-radius: 5px; horizontal-stretch: 1; min-width: 60px; preferred-width: 110px;
-    background: strong ? (t.has-hover ? #a64bab : C.accent) : !enabled ? #ffffff12 : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff26;
+    background: strong ? (t.has-hover ? C.accent.brighter(0.25) : C.accent) : !enabled ? #ffffff12 : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff26;
     accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
     Label { text: (root.key != "" ? "[" + root.key + "]  " : "") + root.text; horizontal-alignment: center; width: 100%; height: 100%; color: root.enabled ? C.text : #ffffff80; font-weight: 600; }
     t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
@@ -61,7 +64,7 @@ component Entry inherits Rectangle {
     callback take(bool);
     border-radius: grid ? 9px : 0px;
     background: drop.has-drag ? #0a6fe0 : it.picked ? (active ? C.accent : #5a5a62) : t.has-hover ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
-    border-width: current && active ? 1px : 0px; border-color: #d98ade;
+    border-width: current && active ? 1px : 0px; border-color: C.accent.brighter(0.6);
     accessible-role: list-item; accessible-label: it.name; accessible-item-selected: it.picked; accessible-description: it.dir ? "Folder" : it.size + ", " + it.date;
     if !grid: HorizontalLayout {
         padding-left: 8px; padding-right: 8px; spacing: 8px; opacity: root.it.faded ? 0.55 : 1;
@@ -331,7 +334,7 @@ export component App inherits Window {
                 HorizontalLayout {
                     vertical-stretch: 1;
                     if root.show-places: Rectangle {
-                        width: 142px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+                        width: 142px; background: @linear-gradient(180deg, C.side-top, C.side-middle 60%, C.side-low);
                         VerticalLayout {
                             padding-top: 10px; alignment: start;
                             for p[i] in root.places: VerticalLayout {

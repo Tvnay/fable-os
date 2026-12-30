@@ -22,8 +22,65 @@ back = Sprite();
 put(back, sized("background.png", 1920 * fit + 1, 1080 * fit + 1), W / 2, H / 2, 0);
 glow = Sprite();
 put(glow, sized("glow.png", 560 * u, 560 * u), W / 2, H * 0.42, 1);
-logo = Sprite();
-put(logo, sized("logo.png", 190 * u, 190 * u), W / 2, H * 0.42, 2);
+glow.SetOpacity(0);
+
+// The trident is cut into thin slices that appear one after the other, from the bottom up.
+LOGO = Math.Int(190 * u);
+SLICE = 2;
+SOFT = 16;
+picture = sized("logo.png", LOGO, LOGO);
+slices = Math.Int(LOGO / SLICE);
+left = X + Math.Int(W / 2 - LOGO / 2);
+floor = Y + Math.Int(H * 0.42 + LOGO / 2);
+for (i = 0; i < slices; i++) {
+    logo[i] = Sprite(picture.Crop(0, LOGO - (i + 1) * SLICE, LOGO, SLICE));
+    logo[i].SetPosition(left, floor - (i + 1) * SLICE, 2);
+    logo[i].SetOpacity(0);
+}
+// The light that travels up with it, and sparks that rise out of it.
+edge = Sprite(sized("glow.png", LOGO * 1.3, 26 * u));
+edge.SetOpacity(0);
+SPARKS = 14;
+for (i = 0; i < SPARKS; i++) {
+    spark[i] = Sprite(sized("spark.png", (5 + 7 * Math.Random()) * u, (5 + 7 * Math.Random()) * u));
+    spark[i].SetOpacity(0);
+    spark_x[i] = (Math.Random() - 0.5) * LOGO * 0.62;
+    spark_t[i] = i / SPARKS;
+}
+rise = 0;
+// Fifty steps a second: a little under four seconds. Shutting down starts with the whole trident.
+STEP = (slices + SOFT) / 190;
+fun materialise() {
+    if (rise >= slices + SOFT) return;
+    from = Math.Int(rise - SOFT);
+    if (from < 0) from = 0;
+    rise += STEP;
+    for (i = from; i < rise && i < slices; i++) {
+        o = (rise - i) / SOFT;
+        if (o > 1) o = 1;
+        logo[i].SetOpacity(o);
+    }
+    done = rise / (slices + SOFT);
+    fade = Math.Sin(done * 3.1416);
+    top = floor - rise * SLICE;
+    edge.SetPosition(X + W / 2 - LOGO * 0.65, top - 13 * u, 3);
+    edge.SetOpacity(fade);
+    for (i = 0; i < SPARKS; i++) {
+        spark_t[i] += 0.012;
+        if (spark_t[i] > 1) spark_t[i] -= 1;
+        t = spark_t[i];
+        spark[i].SetPosition(X + W / 2 + spark_x[i], top + (20 - 90 * t) * u, 4);
+        spark[i].SetOpacity(fade * Math.Sin(t * 3.1416));
+    }
+    if (rise >= slices + SOFT) {
+        edge.SetOpacity(0);
+        for (i = 0; i < SPARKS; i++) spark[i].SetOpacity(0);
+    }
+}
+if (mode == "shutdown" || mode == "reboot") {
+    rise = slices + SOFT;
+    for (i = 0; i < slices; i++) logo[i].SetOpacity(1);
+}
 
 BW = 240 * u;
 BH = Math.Int(4 * u + 0.5);
@@ -52,7 +109,8 @@ bar_visible();
 fun refresh() {
     ticks++;
     // The light behind the trident breathes, once in four seconds.
-    glow.SetOpacity(0.7 + 0.3 * Math.Sin(ticks * 0.0314));
+    glow.SetOpacity((0.7 + 0.3 * Math.Sin(ticks * 0.0314)) * rise / (slices + SOFT));
+    materialise();
     shown += (target - shown) * 0.06;
     w = Math.Int(BW * shown);
     if (w > drawn && w >= BH) {

@@ -19,7 +19,7 @@ ufw
 # Fable's own desktop
 fable-session fable-files fable-settings fable-boot fable-store fable-os
 wlr-randr accountsservice
-swaylock swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic polkit-kde-agent plasma-integration
+swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic polkit-kde-agent plasma-integration
 
 # Everyday apps
 brave-bin

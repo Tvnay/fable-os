@@ -1,6 +1,9 @@
 mod aur;
 mod index;
 mod ops;
+#[allow(dead_code)] // the shell uses the rest
+#[path = "../../shell/src/theme.rs"]
+mod theme;
 
 use index::{App as Entry, Index, Kind, Source};
 use ops::Update;
@@ -24,6 +27,11 @@ struct State {
 }
 struct Ctx { ui: App, s: RefCell<State> }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
+
+fn colours(ui: &App, t: &theme::Theme) {
+    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
+    c.set_accent(of(t.accent));
+}
 
 /// Runs on the window's thread, from any thread.
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) {
@@ -287,6 +295,8 @@ impl Ctx {
 fn window(updates: bool) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-store")?;
+    colours(&ui, theme::current());
+    theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
     ui.set_categories(strings(CATEGORIES.iter().map(|c| c.0.into())));
     if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output() { ui.set_mono(String::from_utf8_lossy(&o.stdout).as_ref().into()) }
     let index = Arc::new(Index::load().unwrap_or_else(|_| Index::empty()));

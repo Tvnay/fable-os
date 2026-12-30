@@ -1154,6 +1154,7 @@ dependencies = [
  "alpm",
  "flate2",
  "jxl-oxide",
+ "libc",
  "quick-xml 0.43.0",
  "serde",
  "serde_json",

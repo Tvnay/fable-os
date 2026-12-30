@@ -106,6 +106,8 @@ pub struct Ui {
     pub quiet: bool,
     /// How big an icon in the dock may be.
     pub cell_size: f32,
+    /// Colour of what is on or selected.
+    pub accent: String,
     pub open: Vec<Kind>,
     pub flash: Option<(Flash, Instant)>,
     pub big: bool,
@@ -196,10 +198,8 @@ impl Ui {
     }
 
     fn wallpaper(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
-        let own = std::fs::read_to_string(crate::apps::config().join("fable-os/wallpaper")).map(|t| t.trim().into()).ok();
-        let shipped = || crate::apps::data_dirs().into_iter().map(|d| d.join("wallpapers/FableOS/contents/images/2560x1440.png")).find(|p| p.exists());
         s.rect(Rect(0., 0., w, h), 0., "#3b3550", 1.);
-        if let Some(p) = own.filter(|p: &std::path::PathBuf| p.exists()).or_else(shipped) {
+        if let Some(p) = crate::theme::wallpaper() {
             let _ = write!(s.svg, r#"<image href="{}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice"/>"#, crate::draw::escape(&p.to_string_lossy()));
         }
     }
@@ -580,7 +580,7 @@ impl Ui {
         let words = |ui: &mut Self, s: &mut Scene<Act>, r: Rect, on: bool, icon: &str, title: &str, detail: &str, act: Act| {
             let ink = tile(ui, s, r, act);
             let my = r.1 + r.3 / 2.;
-            bubble(s, r.0 + 11., my - 17., 34., on.then_some("#0a6be0"), icon, ink);
+            bubble(s, r.0 + 11., my - 17., 34., on.then_some(ui.accent.as_str()), icon, ink);
             let room = r.2 - 63.;
             s.text(At::Left, r.0 + 53., my - 2.5, 12., 700, ink, 1., &ui.paint.fit(title, 12., 700, room));
             s.text(At::Left, r.0 + 53., my + 12., 11., 500, ink, 1., &ui.paint.fit(detail, 11., 500, room));
@@ -649,7 +649,7 @@ impl Ui {
             let r = Rect(6., y, MENU_WIDTH - 12., 28.);
             let sure = matches!(act, Act::Power(p) if self.sure == Some(p));
             if sure || contains(ptr, r) {
-                s.rect(r, 9., if sure { "#ff453a" } else { "#0a84ff" }, 0.9);
+                s.rect(r, 9., if sure { "#ff453a" } else { &self.accent }, 0.9);
             }
             s.text(At::Left, 18., y + 18.7, 13., 500, "#ffffff", 1., &if sure { "Click again to confirm".into() } else { self.paint.fit(&label, 13., 500, MENU_WIDTH - 36.) });
             s.hit(r, act);
@@ -658,7 +658,7 @@ impl Ui {
     }
 }
 
-pub const LOCK: &str = "pidof swaylock || exec swaylock -f -c 1d1e23";
+pub const LOCK: &str = "exec fable-lock";
 pub const SLEEP: &str = "exec systemctl suspend";
 
 /// The draggable part of a slider in the control centre.

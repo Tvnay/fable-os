@@ -2,8 +2,11 @@
 mod apps;
 mod draw;
 mod hw;
+mod now;
 mod panels;
 mod sys;
+#[allow(dead_code)] // the apps use the rest
+mod theme;
 
 use apps::{Apps, run};
 use cosmic_protocols::{
@@ -236,6 +239,7 @@ fn main() {
             sure: None,
             quiet: apps::setting("focus") == "on",
             cell_size: apps::dock_size(),
+            accent: format!("#{:06x}", theme::current().accent),
             open: vec![],
             flash: None,
             big: false,
@@ -548,8 +552,9 @@ impl Shell {
                     "reload" => {
                         self.ui.quiet = apps::setting("focus") == "on";
                         self.ui.cell_size = apps::dock_size();
+                        self.ui.accent = format!("#{:06x}", theme::current().accent);
                         self.resize_dock();
-                        self.dirty(&[Kind::Centre]);
+                        self.dirty(&[Kind::Centre, Kind::Wallpaper]);
                         self.show_widgets();
                         sys::look_at_weather();
                     }

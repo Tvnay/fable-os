@@ -2,6 +2,9 @@ mod conf;
 #[path = "../../shell/src/hw.rs"]
 mod hw;
 mod pages;
+#[allow(dead_code)] // the shell uses the rest
+#[path = "../../shell/src/theme.rs"]
+mod theme;
 mod wifi;
 
 use pages::{Ask, Done, Kind, PAGES, Row, Sys};
@@ -19,6 +22,13 @@ struct Ctx {
 }
 enum Asked { Button(String), Screen(String, String) }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
+fn colours(ui: &App, t: &theme::Theme) {
+    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
+    c.set_accent(of(t.accent));
+    c.set_side_top(of(t.side[0]));
+    c.set_side_middle(of(t.side[1]));
+    c.set_side_low(of(t.side[2]));
+}
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) { let _ = slint::invoke_from_event_loop(move || { let ctx = CTX.with_borrow(|c| c.clone()); if let Some(c) = ctx { f(&c) } }); }
 
 fn worker(rx: mpsc::Receiver<Job>) {
@@ -65,7 +75,7 @@ impl Ctx {
             let new = rows.iter().find(|r| r.id == *id).map(|r| r.pick);
             if let Some(old) = old && Some(old) != new && self.asked.borrow().is_none() { self.keep_screen(id.clone(), old.to_string()) }
         }
-        if result.as_ref().is_some_and(|(_, id)| id.starts_with("picture")) { self.pictures() }
+        if result.as_ref().is_some_and(|(_, id)| id.starts_with("picture") || id.starts_with("theme")) { self.pictures() }
         self.paint(rows, failed);
     }
     /// After a failure everything is drawn new, because the controls already moved.
@@ -89,6 +99,7 @@ impl Ctx {
         self.ui.set_page(page as i32);
         self.ui.set_status("".into());
         self.ui.set_pictures(Default::default());
+        self.ui.set_looks(Default::default());
         self.paint(vec![], true);
         self.ui.invoke_top();
         self.look();
@@ -101,13 +112,23 @@ impl Ctx {
     }
     /// Small versions of the wallpapers, made one after the other so that a big photo does not fill the memory.
     fn pictures(&self) {
-        std::thread::spawn(|| {
-            let mut done: Vec<(SharedPixelBuffer<slint::Rgb8Pixel>, String, bool)> = vec![];
-            for (p, here) in pages::wallpapers() {
-                let Some(i) = image::ImageReader::open(&p).ok().and_then(|r| r.with_guessed_format().ok()?.decode().ok()) else { continue };
-                let i = i.thumbnail(480, 480).into_rgb8();
-                done.push((SharedPixelBuffer::clone_from_slice(&i, i.width(), i.height()), p.to_string_lossy().into(), here));
+        let known = self.ui.get_looks();
+        for i in 0..known.row_count() { if let Some(mut l) = known.row_data(i) { l.here = l.id == theme::current().id; known.set_row_data(i, l) } }
+        let looks = known.row_count() == 0;
+        std::thread::spawn(move || {
+            let small = |p: &std::path::Path, size: u32| {
+                let i = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(size, size).into_rgb8();
+                Some(SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&i, i.width(), i.height()))
+            };
+            if looks {
+                let done: Vec<_> = theme::THEMES.iter().filter_map(|t| Some((t, small(&theme::picture(t)?, 220)?))).collect();
+                on_ui(move |c| if PAGES[c.page()].0 == "appearance" {
+                    let now = theme::current().id;
+                    c.ui.set_looks(ModelRc::new(VecModel::from_iter(done.into_iter().map(|(t, b)| Look { image: Image::from_rgb8(b), id: t.id.into(), name: t.name.into(), accent: slint::Color::from_argb_encoded(0xff00_0000 | t.accent), here: t.id == now }))));
+                });
             }
+            let mut done = vec![];
+            for (p, here) in pages::wallpapers() { if let Some(b) = small(&p, 480) { done.push((b, p.to_string_lossy().into_owned(), here)) } }
             on_ui(move |c| if PAGES[c.page()].0 == "appearance" {
                 c.ui.set_pictures(ModelRc::new(VecModel::from_iter(done.into_iter().map(|(b, path, here)| Picture { image: Image::from_rgb8(b), path: path.into(), here }))));
             });
@@ -166,6 +187,8 @@ fn main() {
 fn window(first: usize) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-settings")?;
+    colours(&ui, theme::current());
+    theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
     let (to, rx) = mpsc::channel();
     let model = Rc::new(VecModel::default());
     ui.set_pages(ModelRc::new(VecModel::from_iter(PAGES.map(|p| p.1.into()))));
@@ -181,6 +204,7 @@ fn window(first: usize) -> Result<(), slint::PlatformError> {
         if let Some((id, kind)) = r { if kind == Kind::Slider { c.slid.set(Some(Instant::now())) } c.send(id, v.into()) }
     });
     on!(on_press, |c, i, b| c.press(i as usize, b == 1));
+    on!(on_look, |c, id| c.send(format!("theme|{id}"), String::new()));
     on!(on_picture, |c, p| c.send(format!("picture|{p}"), String::new()));
     on!(on_answer, |c, y, t| c.answer(y, &t));
     let (tick, w) = (Timer::default(), Rc::downgrade(&ctx));

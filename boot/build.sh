@@ -9,6 +9,7 @@ cp grub/background.png plymouth/
 svg - 512 512 plymouth/logo.png < src/logo.svg
 svg - 128 128 grub/logo.png < src/logo.svg
 svg - 512 512 plymouth/glow.png < src/glow.svg
+sed 's/#ffd27a/#ffffff/; s/\.42/1/; s/\.13/.45/' src/glow.svg | svg - 32 32 plymouth/spark.png
 box 440 8 4 white .16 | svg - 440 8 plymouth/track.png
 box 440 8 4 '#ffd98a' 1 | svg - 440 8 plymouth/bar.png
 box 640 96 24 white .12 | svg - 640 96 plymouth/entry.png

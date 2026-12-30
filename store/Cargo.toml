@@ -9,6 +9,7 @@ description = "One place for apps from Arch, Flathub and the AUR"
 alpm = "5"
 flate2 = "1"
 jxl-oxide = { version = "0.12.6", default-features = false }
+libc = "0.2"
 quick-xml = "0.43"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

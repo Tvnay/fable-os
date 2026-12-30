@@ -27,17 +27,7 @@ pub struct Apps {
     icons: HashMap<String, Option<(PathBuf, Look)>>,
 }
 
-pub fn home() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
-}
-pub fn config() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
-}
-pub fn data_dirs() -> Vec<PathBuf> {
-    let own = env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
-    let dirs = env::var("XDG_DATA_DIRS").ok().filter(|s| !s.is_empty()).unwrap_or("/usr/local/share:/usr/share".into());
-    std::iter::once(own).chain(dirs.split(':').map(PathBuf::from)).collect()
-}
+pub use crate::theme::{config, data_dirs, home};
 
 /// Reads one desktop file. `None` when it is not an app at all; apps that only hide themselves come back with `shown: false`.
 pub fn parse(id: &str, text: &str, desktop: &str) -> Option<App> {

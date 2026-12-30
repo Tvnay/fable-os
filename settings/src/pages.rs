@@ -1,6 +1,6 @@
 //! What each page shows, and what happens when something on it is changed.
 //! A page is a list of rows. Everything here runs on the worker thread and may be slow.
-use crate::{conf::{self, Field}, hw, wifi};
+use crate::{conf::{self, Field}, hw, theme::{self, data_dirs}, wifi};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
@@ -114,6 +114,8 @@ impl Sys {
             }
 
             "picture" => { conf::save("wallpaper", x)?; tell_shell(&["wallpaper", x]); Ok(String::new()) }
+            // A theme brings its own wallpaper; without one of one's own the shell shows that.
+            "theme" => { conf::save("theme", x)?; conf::save("wallpaper", "")?; tell_shell(&["reload"]); Ok(String::new()) }
             "picture-pick" => {
                 // Cancel is an answer too.
                 let Ok(f) = run_long(&["kdialog", "--getopenfilename", &pictures_dir().to_string_lossy(), "image/png image/jpeg"]) else { return Ok(String::new()) };
@@ -415,10 +417,6 @@ fn input() -> Rows {
     ]
 }
 
-fn data_dirs() -> Vec<PathBuf> {
-    let own = std::env::var_os("XDG_DATA_HOME").map_or_else(|| conf::home().join(".local/share"), PathBuf::from);
-    std::iter::once(own).chain(std::env::var("XDG_DATA_DIRS").unwrap_or("/usr/local/share:/usr/share".into()).split(':').map(PathBuf::from)).collect()
-}
 /// The apps for a kind of file. The one in use comes first.
 fn openers(kind: &str) -> Vec<String> {
     let mut l: Vec<String> = vec![];
@@ -508,10 +506,9 @@ fn pictures_dir() -> PathBuf {
     let own = t.lines().find_map(|l| l.strip_prefix("XDG_PICTURES_DIR=\"")?.strip_suffix('"')).map(|v| v.strip_prefix("$HOME/").map_or(PathBuf::from(v), |r| conf::home().join(r)));
     own.unwrap_or_else(|| conf::home().join("Pictures"))
 }
-/// The wallpapers to offer: Fable's own, the one in use, then the newest pictures. The flag marks the one in use.
+/// The wallpapers to offer: the theme's own, the one in use, then the newest pictures. The flag marks the one in use.
 pub fn wallpapers() -> Vec<(PathBuf, bool)> {
-    let shipped = data_dirs().into_iter().map(|d| d.join("wallpapers/FableOS/contents/images/2560x1440.png")).find(|p| p.is_file());
-    let now = Some(PathBuf::from(conf::text("wallpaper"))).filter(|p| p.is_file()).or(shipped.clone());
+    let (shipped, now) = (theme::picture(theme::current()), theme::wallpaper());
     let mut own: Vec<_> = fs::read_dir(pictures_dir()).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| ["png", "jpg", "jpeg"].contains(&x.to_string_lossy().to_lowercase().as_str())) && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("Screenshot")))
         .collect();

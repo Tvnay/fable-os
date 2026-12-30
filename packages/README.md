@@ -2,7 +2,7 @@
 
 | Package | What it does |
 | --- | --- |
-| `fable-session` | Fable OS as its own entry on the login screen: window manager, shell and power modes, all in Rust |
+| `fable-session` | Fable OS as its own entry on the login screen: window manager, shell, lock screen and power modes, all in Rust |
 | `fable-files` | Fable Files, the file manager |
 | `fable-settings` | Fable Settings |
 | `fable-boot` | The GRUB menu and the loading screen. Installing it changes nothing at startup until you switch it on, see [`boot/`](../boot/). |

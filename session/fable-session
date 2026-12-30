@@ -18,7 +18,7 @@ fi
 
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
 /usr/lib/polkit-kde-authentication-agent-1 &
-lock='pidof swaylock || swaylock -f -c 1d1e23'
+lock=fable-lock
 # Fable Settings writes the minutes and stops swayidle, which then starts again with the new time. 0 is never.
 while kill -0 $$ 2>/dev/null; do
     minutes=$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/fable-os/lock-minutes" 2>/dev/null)
