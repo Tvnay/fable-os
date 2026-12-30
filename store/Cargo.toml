@@ -1,0 +1,22 @@
+[package]
+name = "fable-store"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "One place for apps from Arch, Flathub and the AUR"
+
+[dependencies]
+alpm = "5"
+flate2 = "1"
+jxl-oxide = { version = "0.12.6", default-features = false }
+quick-xml = "0.43"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+strip = true
+panic = "abort"

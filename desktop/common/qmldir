@@ -1,0 +1,8 @@
+singleton Backdrop 1.0 Backdrop.qml
+Glass 1.0 Glass.qml
+DesktopGlass 1.0 DesktopGlass.qml
+Shell 1.0 Shell.qml
+ScreenCopy 1.0 ScreenCopy.qml
+LensLink 1.0 LensLink.qml
+Maximised 1.0 Maximised.qml
+AppIcon 1.0 AppIcon.qml

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Store
+GenericName=App Store
+Comment=Find, install, update and remove apps from Arch, Flathub and the AUR
+Exec=fable-store
+Icon=fable-store
+Categories=System;PackageManager;
+Keywords=install;remove;update;software;packages;aur;flatpak;pacman;
+StartupNotify=true
+StartupWMClass=fable-store

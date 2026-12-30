@@ -1,0 +1,18 @@
+{
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Fable OS"
+      }
+    ],
+    "Category": "Utilities",
+    "Description": "Analogue clock on liquid glass",
+    "Icon": "preferences-system-time",
+    "Id": "org.fableos.clock",
+    "License": "MIT",
+    "Name": "Fable Clock",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

@@ -1,0 +1,21 @@
+{
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Fable OS"
+      }
+    ],
+    "Category": "Utilities",
+    "Description": "All your apps on liquid glass",
+    "Icon": "fable-apps",
+    "Id": "org.fableos.launcher",
+    "License": "MIT",
+    "Name": "Fable Launcher",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0",
+  "X-Plasma-Provides": [
+    "org.kde.plasma.launchermenu"
+  ]
+}

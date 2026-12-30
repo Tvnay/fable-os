@@ -1,0 +1,32 @@
+[Icon Theme]
+Name=Fable OS
+Comment=Glossy tiles for apps, folders and files
+Inherits=breeze-dark,breeze,hicolor
+Directories=apps,places,mimetypes,breeze
+
+[apps]
+Context=Applications
+Size=64
+MinSize=22
+MaxSize=1024
+Type=Scalable
+
+[places]
+Context=Places
+Size=64
+MinSize=22
+MaxSize=1024
+Type=Scalable
+
+[mimetypes]
+Context=MimeTypes
+Size=64
+MinSize=22
+MaxSize=1024
+Type=Scalable
+
+[breeze]
+Size=64
+MinSize=22
+MaxSize=1024
+Type=Scalable

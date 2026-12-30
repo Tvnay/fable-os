@@ -1,0 +1,18 @@
+{
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Fable OS"
+      }
+    ],
+    "Category": "Utilities",
+    "Description": "Weather on liquid glass",
+    "Icon": "weather-few-clouds",
+    "Id": "org.fableos.weather",
+    "License": "MIT",
+    "Name": "Fable Weather",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

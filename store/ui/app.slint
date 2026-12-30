@@ -1,0 +1,256 @@
+import { Button, LineEdit, ListView, ScrollView, CheckBox, Spinner } from "std-widgets.slint";
+
+export struct Row { app: int, title: string, summary: string, icon: image, has-icon: bool, sources: [string], picked: int, installed: bool, aur: bool, letter: string }
+export struct Fact { name: string, value: string }
+
+global C {
+    out property <color> page: #1d1e23;
+    out property <color> card: #ffffff0f;
+    out property <color> line: #ffffff1a;
+    out property <color> text: #ffffff;
+    out property <color> dim: #dfe2ea;
+    out property <color> accent: #0a6fe0;
+    out property <color> warn: #ffc46b;
+}
+component Label inherits Text { color: C.text; font-size: 13px; vertical-alignment: center; }
+
+component Press inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    callback clicked();
+    min-width: 92px; height: 32px; border-radius: 16px;
+    horizontal-stretch: 0;
+    background: !enabled ? #ffffff14 : primary ? (t.has-hover ? #2a86ee : C.accent) : (t.has-hover ? #ffffff33 : #ffffff1f);
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    forward-focus: f;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    HorizontalLayout { padding-left: 16px; padding-right: 16px; Label { text: root.text; horizontal-alignment: center; font-weight: 600; color: root.enabled ? C.text : C.dim; } }
+    f := FocusScope { enabled: root.enabled; key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject } }
+    t := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 24px; border-radius: 12px; horizontal-stretch: 0;
+    background: on ? #0a6fe0b0 : t.has-hover ? #ffffff2e : #ffffff17;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: button; accessible-label: text; accessible-checkable: true; accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout { padding-left: 10px; padding-right: 10px; Label { text: root.text; font-size: 12px; } }
+    f := FocusScope { key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject } }
+    t := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+component Icon inherits Rectangle {
+    in property <Row> item;
+    width: 48px; height: 48px;
+    if root.item.has-icon: Image { source: root.item.icon; width: 100%; height: 100%; image-fit: contain; }
+    if !root.item.has-icon: Rectangle {
+        border-radius: 12px; background: @linear-gradient(180deg, #5d6473, #3c414d);
+        Text { text: root.item.letter; color: white; font-size: 20px; font-weight: 700; }
+    }
+}
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked();
+    height: 32px; border-radius: 9px; horizontal-stretch: 0;
+    background: on ? #ffffff26 : t.has-hover ? #ffffff14 : transparent;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: tab; accessible-label: text; accessible-item-selected: on;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout { padding-left: 14px; padding-right: 14px; Label { text: root.text; font-weight: on ? 700 : 500; } }
+    f := FocusScope { key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.clicked(); return accept; } reject } }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component App inherits Window {
+    title: "Fable Store";
+    icon: @image-url("store.svg");
+    background: C.page;
+    preferred-width: 980px; preferred-height: 660px; min-width: 700px; min-height: 480px;
+    default-font-size: 13px;
+
+    in-out property <int> tab: 0;                 // 0 discover, 1 installed, 2 updates
+    in-out property <int> page: 0;                // 0 list, 1 app, 2 review
+    in property <[Row]> rows;
+    in property <[string]> categories;
+    in-out property <int> category: 0;
+    in property <string> message;                 // shown when the list is empty
+    in property <Row> app;
+    in property <[Fact]> facts;
+    in property <[string]> warnings;
+    in property <string> review-text;
+    in property <bool> review-root;
+    in property <int> updates: -1;
+    in property <string> problems;               // checks that failed: never look "up to date" then
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> failed;
+    in property <string> log;
+    in property <string> mono;
+    in property <string> ask;                     // question waiting for an answer
+    in property <string> ask-yes;
+    in-out property <bool> show-log;
+    in-out property <length> scroll;
+
+    callback search(string);
+    callback open-tab(int);
+    callback open-category(int);
+    callback open-app(int);
+    callback pick(int, int);
+    callback act(int);                            // the main button of an app
+    callback remove(int);
+    callback update-all();
+    callback build();
+    callback answer(bool);
+    callback dismiss();
+    public function focus-search() { field.focus(); }
+    public function clear-search() { field.text = ""; }
+
+    forward-focus: field;
+    FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { if root.ask != "" { root.answer(false); } else if root.page > 0 { root.page -= 1; } else { field.text = ""; root.search(""); } return accept; }
+            if e.modifiers.control && e.text == "f" { root.page = 0; field.focus(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            Rectangle {
+                height: 60px;
+                HorizontalLayout {
+                    padding-left: 18px; padding-right: 18px; spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 9px; padding-right: 18px;
+                        VerticalLayout { alignment: center; Image { source: @image-url("trident.svg"); width: 28px; height: 28px; accessible-role: image; accessible-label: "Fable OS"; } }
+                        Label { text: "Fable Store"; font-size: 16px; font-weight: 700; }
+                    }
+                    VerticalLayout { alignment: center; Tab { text: "Discover"; on: root.tab == 0; clicked => { root.open-tab(0); } } }
+                    VerticalLayout { alignment: center; Tab { text: "Installed"; on: root.tab == 1; clicked => { root.open-tab(1); } } }
+                    VerticalLayout { alignment: center; Tab { text: root.updates > 0 ? "Updates  " + root.updates : "Updates"; on: root.tab == 2; clicked => { root.open-tab(2); } } }
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        field := LineEdit { width: 250px; placeholder-text: root.tab == 1 ? "Search installed" : "Search all apps"; edited(t) => { root.search(t); } accessible-label: "Search"; }
+                    }
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: C.line; }
+            }
+
+            if root.page == 0: VerticalLayout {
+                vertical-stretch: 1;
+                if root.tab == 0 && field.text == "": HorizontalLayout {
+                    padding: 14px; padding-left: 20px; padding-bottom: 4px; spacing: 8px; alignment: start;
+                    for c[i] in root.categories: Chip { text: c; on: root.category == i; clicked => { root.open-category(i); } }
+                }
+                if root.tab == 2: HorizontalLayout {
+                    padding: 14px; padding-left: 20px; padding-right: 20px; spacing: 12px;
+                    Label { text: root.problems != "" ? root.problems : root.updates < 0 ? "Checking for updates…" : root.updates == 0 ? "Everything is up to date" : "System packages and Flatpaks update together. AUR packages wait for your review."; color: root.problems != "" ? C.warn : C.dim; wrap: word-wrap; horizontal-stretch: 1; }
+                    if root.updates > 0: Press { text: "Update all"; primary: true; enabled: !root.busy; clicked => { root.update-all(); } }
+                }
+                if root.rows.length == 0 && root.message != "": VerticalLayout { alignment: center; vertical-stretch: 1; Label { text: root.message; color: C.dim; font-size: 15px; horizontal-alignment: center; wrap: word-wrap; } }
+                if root.rows.length > 0: ListView {
+                    vertical-stretch: 1; content-y <=> root.scroll;
+                    for row[i] in root.rows: Rectangle {
+                        height: 84px;
+                        Rectangle {
+                            x: 14px; width: parent.width - 28px; y: 4px; height: parent.height - 8px; border-radius: 14px; background: area.has-hover ? #ffffff1c : C.card;
+                            area := TouchArea { mouse-cursor: pointer; clicked => { root.open-app(row.app); } }
+                            HorizontalLayout {
+                                padding-left: 14px; padding-right: 14px; spacing: 14px;
+                                VerticalLayout { alignment: center; Icon { item: row; } }
+                                VerticalLayout {
+                                    alignment: center; spacing: 3px; horizontal-stretch: 1;
+                                    Label { text: row.title; font-size: 14px; font-weight: 700; overflow: elide; }
+                                    Label { text: row.summary; color: C.dim; font-size: 12px; font-weight: 500; overflow: elide; }
+                                    HorizontalLayout { spacing: 6px; alignment: start; for s[k] in row.sources: Chip { text: s; on: k == row.picked; clicked => { root.pick(row.app, k); } } }
+                                }
+                                VerticalLayout { alignment: center; Press { text: root.tab == 2 ? (row.aur ? "Review" : "Details") : row.installed ? "Installed" : row.aur ? "Review" : "Install"; primary: !row.installed; enabled: !root.busy || row.installed; clicked => { root.act(row.app); } } }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page == 1: VerticalLayout {
+                vertical-stretch: 1; padding: 22px; spacing: 18px; alignment: start;
+                HorizontalLayout { alignment: start; Press { text: "‹  Back"; clicked => { root.page = 0; } } }
+                HorizontalLayout {
+                    spacing: 18px;
+                    VerticalLayout { alignment: start; Icon { width: 72px; height: 72px; item: root.app; } }
+                    VerticalLayout {
+                        spacing: 5px; horizontal-stretch: 1; alignment: start;
+                        Label { text: root.app.title; font-size: 24px; font-weight: 700; wrap: word-wrap; }
+                        Label { text: root.app.summary; color: C.dim; font-size: 14px; wrap: word-wrap; }
+                    }
+                    VerticalLayout {
+                        alignment: start; spacing: 8px;
+                        if !root.app.installed: Press { text: root.app.aur ? "Review" : "Install"; primary: true; enabled: !root.busy; clicked => { root.act(root.app.app); } }
+                        if root.app.installed: Press { text: "Remove"; enabled: !root.busy; clicked => { root.remove(root.app.app); } }
+                    }
+                }
+                HorizontalLayout { spacing: 8px; alignment: start; Label { text: "Get it from"; color: C.dim; } for s[k] in root.app.sources: Chip { text: s; on: k == root.app.picked; clicked => { root.pick(root.app.app, k); } } }
+                Rectangle {
+                    background: C.card; border-radius: 14px;
+                    VerticalLayout { padding: 16px; spacing: 9px; for f in root.facts: HorizontalLayout { Label { width: 170px; text: f.name; color: C.dim; } Label { text: f.value; wrap: word-wrap; horizontal-stretch: 1; } } }
+                }
+                if root.app.aur: Label { text: "AUR packages are uploaded by anyone and are not checked by Arch. You will see the build files before anything runs."; color: C.warn; wrap: word-wrap; }
+            }
+
+            if root.page == 2: VerticalLayout {
+                vertical-stretch: 1; padding: 22px; spacing: 12px;
+                property <bool> agreed: false;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Press { text: "‹  Back"; clicked => { root.page = 1; } }
+                    Label { text: "Review " + root.app.title; font-size: 18px; font-weight: 700; horizontal-stretch: 1; overflow: elide; }
+                    Press { text: "Build and install"; primary: true; enabled: !root.busy && (!root.review-root || agree.checked); clicked => { root.build(); } }
+                }
+                for w in root.warnings: Label { text: "⚠  " + w; color: C.warn; wrap: word-wrap; }
+                Label { text: "This is what will run on your computer. The build cannot see your files, but it can use the network."; color: C.dim; wrap: word-wrap; }
+                Rectangle {
+                    vertical-stretch: 1; min-height: 120px; background: #00000059; border-radius: 12px; clip: true;
+                    ScrollView {
+                        x: 12px; y: 10px; width: parent.width - 20px; height: parent.height - 20px;
+                        content-width: self.visible-width; content-height: code.preferred-height;
+                        code := Text { x: 0; y: 0; width: parent.visible-width - 12px; wrap: word-wrap; text: root.review-text; color: #e4e6ec; font-family: root.mono; font-size: 12px; }
+                    }
+                }
+                agree := CheckBox { visible: root.review-root; height: root.review-root ? 26px : 0px; text: "It also runs an install script with full system access. The sandbox does not cover that. I have looked at it."; }
+            }
+
+            if root.busy || root.status != "": Rectangle {
+                height: root.show-log ? 230px : 50px; background: root.failed ? #5a2326 : #2a2c33;
+                VerticalLayout {
+                    HorizontalLayout {
+                        height: 50px; padding-left: 18px; padding-right: 18px; spacing: 12px;
+                        if root.busy: VerticalLayout { alignment: center; Spinner { width: 20px; height: 20px; indeterminate: true; } }
+                        Label { text: root.status; horizontal-stretch: 1; overflow: elide; accessible-role: text; }
+                        if root.log != "": VerticalLayout { alignment: center; Press { text: root.show-log ? "Hide details" : "Details"; clicked => { root.show-log = !root.show-log; } } }
+                        if !root.busy: VerticalLayout { alignment: center; Press { text: "Close"; clicked => { root.show-log = false; root.dismiss(); } } }
+                    }
+                    if root.show-log: ScrollView {
+                        vertical-stretch: 1; content-height: out.preferred-height; content-width: max(self.visible-width, out.preferred-width + 36px);
+                        content-y: min(0px, self.visible-height - out.preferred-height);
+                        out := Text { x: 18px; y: 0; text: root.log; color: C.dim; font-family: root.mono; font-size: 11px; }
+                    }
+                }
+            }
+        }
+        if root.ask != "": Rectangle {
+            background: #000000a0;
+            TouchArea { }
+            Rectangle {
+                width: min(460px, parent.width - 60px); height: box.preferred-height; background: #434754; border-radius: 18px; border-width: 1px; border-color: #ffffff2e;
+                accessible-role: groupbox; accessible-label: root.ask;
+                box := VerticalLayout {
+                    padding: 22px; spacing: 18px;
+                    Label { text: root.ask; font-size: 14px; wrap: word-wrap; }
+                    HorizontalLayout { alignment: end; spacing: 10px; Press { text: "Cancel"; init => { self.focus(); } clicked => { root.answer(false); } } Press { text: root.ask-yes; primary: true; clicked => { root.answer(true); } } }
+                }
+            }
+        }
+    }
+}

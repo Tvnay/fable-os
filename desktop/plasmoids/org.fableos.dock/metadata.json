@@ -1,0 +1,18 @@
+{
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Fable OS"
+      }
+    ],
+    "Category": "Utilities",
+    "Description": "Liquid glass dock",
+    "Icon": "user-desktop",
+    "Id": "org.fableos.dock",
+    "License": "MIT",
+    "Name": "Fable Dock",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}

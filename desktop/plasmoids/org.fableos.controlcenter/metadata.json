@@ -1,0 +1,18 @@
+{
+  "KPlugin": {
+    "Authors": [
+      {
+        "Name": "Fable OS"
+      }
+    ],
+    "Category": "Utilities",
+    "Description": "Quick settings on liquid glass",
+    "Icon": "configure",
+    "Id": "org.fableos.controlcenter",
+    "License": "MIT",
+    "Name": "Fable Control Centre",
+    "Version": "1.0"
+  },
+  "KPackageStructure": "Plasma/Applet",
+  "X-Plasma-API-Minimum-Version": "6.0"
+}
