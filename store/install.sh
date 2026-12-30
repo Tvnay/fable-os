@@ -14,4 +14,6 @@ install -Dm755 "${CARGO_TARGET_DIR:-target}/release/fable-store" "$bin/fable-sto
 install -Dm644 ui/store.svg "$share/icons/hicolor/scalable/apps/fable-store.svg"
 mkdir -p "$share/applications"
 sed "s|^Exec=.*|Exec=\"$bin/fable-store\"|" fable-store.desktop > "$share/applications/fable-store.desktop"
+# A running panel remembers that this icon was missing.
+for g in 0 1 2 3 4 5; do dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:$g 2>/dev/null || true; done
 echo "Fable Store is installed. Open it from the app launcher."

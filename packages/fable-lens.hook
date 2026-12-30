@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = kwin
+Target = fable-lens
+
+[Action]
+Description = Building the Fable lens for this KWin...
+When = PostTransaction
+Exec = /usr/share/fable-os/lens/build.sh /usr/lib/qt6/plugins/kwin/effects/plugins/fable_lens.so

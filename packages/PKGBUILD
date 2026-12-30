@@ -1,0 +1,81 @@
+# Builds the four Fable OS packages from this checkout: cd packages && makepkg -s
+pkgbase=fable-os
+pkgname=(fable-desktop fable-lens fable-store fable-os)
+pkgver=0.1.0
+pkgrel=1
+url=https://github.com/Tvnay/fable-os
+arch=(x86_64)
+license=(GPL-3.0-only GPL-2.0-or-later MIT)
+makedepends=(rust breeze-icons pacman)
+options=(!debug !lto)
+_src=$startdir/..
+
+build() {
+    cd "$_src/store"
+    # makepkg.conf may ask for this computer's own processor; the package has to run on any.
+    unset RUSTFLAGS
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$srcdir/target}
+    cargo build --release --locked
+}
+
+check() {
+    cd "$_src/store"
+    unset RUSTFLAGS
+    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$srcdir/target}
+    cargo test --release --locked
+}
+
+package_fable-desktop() {
+    pkgdesc='Liquid glass desktop for KDE Plasma: bar, dock, Start menu, control centre, widgets and icons'
+    arch=(any)
+    license=(MIT)
+    depends=(plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil kwin breeze-icons bluez-qt kcmutils kcoreaddons kirigami kitemmodels libplasma kconfig dbus fontconfig adwaita-fonts)
+    optdepends=('fable-lens: bend the windows behind the glass, not only the wallpaper')
+    cd "$_src/desktop"
+    local s=$pkgdir/usr/share f=$pkgdir/usr/share/fable-os
+    mkdir -p "$s"/{plasma/plasmoids,plasma/desktoptheme,wallpapers,icons,color-schemes} "$f"
+    cp -r common "$s/plasma/fableos"
+    cp -r plasmoids/. "$s/plasma/plasmoids/"
+    cp -r theme/FableOS "$s/plasma/desktoptheme/"
+    cp -r wallpaper/FableOS "$s/wallpapers/"
+    cp -r icons/FableOS "$s/icons/"
+    icons/link-breeze.sh "$s/icons/FableOS/breeze"
+    install -m644 color-schemes/FableOS.colors "$s/color-schemes/"
+    install -m755 install.sh uninstall.sh "$f/"
+    install -m644 layout.js "$f/"
+    install -Dm755 "$startdir/fable-desktop" "$pkgdir/usr/bin/fable-desktop"
+    install -Dm644 LICENSE "$s/licenses/$pkgname/LICENSE"
+}
+
+package_fable-lens() {
+    pkgdesc='KWin effect that bends what is behind Fable OS glass; rebuilt by a pacman hook when KWin changes'
+    arch=(any)
+    license=(GPL-2.0-or-later)
+    depends=(kwin gcc pkgconf qt6-base qt6-declarative libepoxy wayland libdrm kcoreaddons kconfig kwindowsystem)
+    install=fable-lens.install
+    local f=$pkgdir/usr/share/fable-os
+    install -Dm755 "$_src/desktop/lens/build.sh" "$f/lens/build.sh"
+    install -m644 "$_src"/desktop/lens/lens.{cpp,json} "$f/lens/"
+    install -Dm644 "$_src/desktop/src/optics.glsl" "$f/src/optics.glsl"
+    install -Dm644 "$startdir/fable-lens.hook" "$pkgdir/usr/share/libalpm/hooks/fable-lens.hook"
+}
+
+package_fable-store() {
+    pkgdesc='One place for apps from the Arch repositories, Flathub and the AUR'
+    license=(GPL-3.0-only)
+    depends=(pacman pacman-contrib polkit curl git bubblewrap fakeroot libarchive fontconfig flatpak archlinux-appstream-data libgcc glibc)
+    optdepends=('base-devel: build AUR packages')
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-store" "$pkgdir/usr/bin/fable-store"
+    install -Dm644 "$_src/store/fable-store.desktop" "$pkgdir/usr/share/applications/fable-store.desktop"
+    install -Dm644 "$_src/store/ui/store.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-store.svg"
+}
+
+package_fable-os() {
+    pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
+    arch=(any)
+    license=(MIT)
+    depends=("fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" brave-bin dolphin konsole systemsettings base-devel)
+    backup=(etc/xdg/mimeapps.list)
+    install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
+    install -Dm644 "$startdir/first-login.desktop" "$pkgdir/etc/skel/.config/autostart/fable-desktop.desktop"
+}

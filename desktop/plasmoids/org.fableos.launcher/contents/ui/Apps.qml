@@ -48,9 +48,9 @@ FocusScope {
         if (Plasmoid.configuration.pinned || !list || !list.count) return
         const have = new Set(), idRole = found.KItemModels.KRoleNames.role("favoriteId")
         for (let i = 0; i < found.count; ++i) have.add(String(found.data(found.index(i, 0), idRole)))
-        const wanted = ["brave-browser", "firefox", "com.anthropic.Claude", "org.kde.dolphin", "fable-store", "systemsettings", "kdesystemsettings", "org.kde.konsole", "org.kde.kate", "discord", "org.kde.gwenview", "org.kde.haruna", "vlc", "org.kde.kcalc", "org.kde.spectacle"]
+        const wanted = ["brave-browser", "com.anthropic.Claude", "org.kde.dolphin", "fable-store", "systemsettings", "kdesystemsettings", "org.kde.konsole", "org.kde.kate", "discord", "org.kde.gwenview", "org.kde.haruna", "vlc", "org.kde.kcalc", "org.kde.spectacle"]
         // KDE pins a "preferred browser" placeholder; the browser itself can be unpinned and has its own icon.
-        if (have.has("applications:brave-browser.desktop") || have.has("applications:firefox.desktop")) pins.removeFavorite("preferred://browser")
+        if (have.has("applications:brave-browser.desktop")) pins.removeFavorite("preferred://browser")
         wanted.map(n => "applications:" + n + ".desktop").filter(id => have.has(id)).slice(0, 14).forEach(id => pins.addFavorite(id))
         Plasmoid.configuration.pinned = true
     }

@@ -217,6 +217,8 @@ fn icon(dirs: &[PathBuf], name: &str) -> String {
     dirs.iter().flat_map(|d| ["64x64", "128x128", "48x48"].map(|s| d.join(s).join(name))).find(|p| p.exists()).map(|p| p.display().to_string()).unwrap_or_default()
 }
 fn source(f: [&str; 9]) -> String { f.map(clean).join("\x1f") }
+/// Repository packages without a catalogue entry that are the same app as a Flathub one.
+const SAME: &[(&str, &str)] = &[("com.brave.browser", "brave-bin")];
 /// The repository package an AUR name belongs to: only `-bin` and `-git` builds of it. Anything else stays a separate result.
 fn parent(name: &str) -> &str { name.strip_suffix("-bin").or_else(|| name.strip_suffix("-git")).unwrap_or(name) }
 
@@ -256,13 +258,19 @@ pub fn build() -> Res<()> {
             e.cats = format!(";{};", c.cats.join(";"));
         })?;
     }
+    for (id, pkg) in SAME { if let Some(&i) = by_pkg.get(*pkg) { by_id.entry(id.to_string()).or_insert(i); } }
     if let Some(dir) = flathub() {
         let dirs = [dir.join("icons")];
         components(&dir.join("appstream.xml.gz"), |c| {
             if !matches!(c.kind.as_str(), "desktop-application" | "desktop" | "console-application") { return }
             let src = source(["f", c.id.trim_end_matches(".desktop"), &c.version, "flathub", "0", "0", "0", "0", ""]);
             if let Some(&i) = c.provides.iter().chain([&c.id]).find_map(|id| by_id.get(&norm(id))) {
-                if !list[i].srcs.iter().any(|s| s.starts_with('f')) { list[i].srcs.push(src); return }
+                if !list[i].srcs.iter().any(|s| s.starts_with('f')) {
+                    let e = &mut list[i];
+                    e.srcs.push(src);
+                    if e.cats.is_empty() { (e.title, e.summary, e.icon, e.cats) = (c.name, c.summary, icon(&dirs, &c.icon), format!(";{};", c.cats.join(";"))) }
+                    return;
+                }
             }
             let last = c.id.rsplit('.').next().unwrap_or("").to_lowercase();
             list.push(Entry { names: vec![c.name.to_lowercase().replace(' ', "-"), last], icon: icon(&dirs, &c.icon), title: c.name, summary: c.summary, cats: format!(";{};", c.cats.join(";")), srcs: vec![src] });
@@ -274,7 +282,7 @@ pub fn build() -> Res<()> {
         for p in all {
             let src = source(["a", &p.name, &p.version, p.maintainer.as_deref().unwrap_or(""), &p.num_votes.to_string(), &p.last_modified.to_string(),
                 &p.first_submitted.to_string(), if p.out_of_date.is_some() { "1" } else { "0" }, &p.package_base]);
-            match by_pkg.get(parent(&p.name)) {
+            match by_pkg.get(&p.name).or_else(|| by_pkg.get(parent(&p.name))) {
                 Some(&i) => { list[i].srcs.push(src); list[i].names.push(p.name) }
                 None => list.push(Entry { names: vec![p.name.clone()], title: p.name, summary: p.description.unwrap_or_default(), srcs: vec![src], ..Default::default() }),
             }

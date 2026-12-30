@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 slint::include_modules!();
 
-const POPULAR: &[&str] = &["firefox", "vlc", "gimp", "libreoffice-fresh", "obs-studio", "krita", "inkscape", "blender", "steam", "thunderbird", "audacity", "kdenlive",
-    "telegram-desktop", "signal-desktop", "godot", "chromium", "qbittorrent", "handbrake", "darktable", "lutris", "discord", "keepassxc", "element-desktop", "mpv"];
+const POPULAR: &[&str] = &["brave-bin", "vlc", "gimp", "libreoffice-fresh", "obs-studio", "krita", "inkscape", "blender", "steam", "thunderbird", "audacity", "kdenlive",
+    "telegram-desktop", "signal-desktop", "godot", "chromium", "qbittorrent", "handbrake", "darktable", "lutris", "discord", "keepassxc", "firefox", "mpv"];
 const CATEGORIES: &[(&str, &str)] = &[("Popular", ""), ("Internet", ";Network;"), ("Sound & video", ";AudioVideo;"), ("Graphics", ";Graphics;"), ("Games", ";Game;"), ("Office", ";Office;"), ("Development", ";Development;"), ("Tools", ";Utility;")];
 
 enum Ask { Remove(Kind, String, String), UpdateAll }

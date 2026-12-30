@@ -12,13 +12,17 @@ if (clear) desktops().forEach(function (d) {
 else build();
 
 function build() {
-var pinned = "";
+var pinned = "", ours = false;
 panels().forEach(function (p) {
     p.widgets().forEach(function (w) {
         w.currentConfigGroup = ["General"];
+        if (w.type === "org.fableos.dock") ours = true;
         if (["org.kde.plasma.icontasks", "org.kde.plasma.taskmanager", "org.fableos.dock"].indexOf(w.type) !== -1) pinned = String(w.readConfig("launchers", "")) || pinned;
     });
 });
+// First time: the pins come from the old taskbar, so the store has to be added. Later the user decides.
+if (!ours && applicationExists("fable-store.desktop"))
+    pinned = (pinned || "preferred://filemanager,preferred://browser,applications:org.kde.konsole.desktop,applications:systemsettings.desktop") + ",applications:fable-store.desktop";
 panels().forEach(function (p) { p.remove(); });
 
 var bar = new Panel;

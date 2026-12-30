@@ -1,5 +1,6 @@
 #!/bin/sh
-# Fable OS desktop for KDE Plasma 6. Installs for the current user only: no root.
+# Fable OS desktop for KDE Plasma 6. Changes the current user only: no root.
+# From the fable-desktop package the files are already in /usr/share, so this only switches the desktop on.
 #   ./install.sh                  install, or update the files and keep your panels and widgets where they are
 #   ./install.sh --reset-layout   also rebuild the bar, dock and widget positions
 set -eu
@@ -7,6 +8,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 conf=${XDG_CONFIG_HOME:-$HOME/.config}
 backup=$data/fable-os/backup
+share=$data; [ -d "$here/common" ] || share=/usr/share
+if [ "$share" = "$data" ]; then undo="Run ./uninstall.sh"; else undo="Run fable-desktop off"; fi
 say() { printf '%s\n' "$*"; }
 die() { say "Fable OS: $*" >&2; exit 1; }
 
@@ -19,6 +22,7 @@ for c in kwriteconfig6 kreadconfig6 dbus-send plasma-apply-colorscheme plasma-ap
 done
 dbus-send --session --print-reply --dest=org.kde.plasmashell /PlasmaShell org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1 || die "Run this from inside a Plasma session."
 
+again=; [ ! -d "$backup" ] || again=1
 # Keep the very first backup: a second install must not overwrite it with Fable's own settings.
 if [ ! -d "$backup" ]; then
     mkdir -p "$backup"
@@ -28,7 +32,7 @@ if [ ! -d "$backup" ]; then
     say "Saved your current desktop to $backup"
 fi
 
-again=; [ ! -d "$data/plasma/fableos" ] || again=1
+if [ "$share" = "$data" ]; then
 mkdir -p "$data/plasma/plasmoids" "$data/plasma/desktoptheme" "$data/color-schemes" "$data/wallpapers" "$data/icons"
 rm -rf "$data/plasma/fableos" "$data/plasma/desktoptheme/FableOS" "$data/wallpapers/FableOS" "$data/icons/FableOS"
 cp -r "$here/common" "$data/plasma/fableos"
@@ -38,16 +42,7 @@ cp -r "$here/wallpaper/FableOS" "$data/wallpapers/"
 cp "$here/color-schemes/FableOS.colors" "$data/color-schemes/"
 
 cp -r "$here/icons/FableOS" "$data/icons/"
-mkdir "$data/icons/FableOS/breeze"
-for b in /usr/share/icons/breeze-dark /usr/local/share/icons/breeze-dark /run/current-system/sw/share/icons/breeze-dark; do
-    [ -d "$b" ] || continue
-    while read -r n; do
-        for i in "$b"/*/48/"$n.svg" "$b"/*/32/"$n.svg" "$b"/*/64/"$n.svg" "$b"/*/22/"$n.svg" "$b"/*/16/"$n.svg" "$b"/*/symbolic/"$n.svg"; do
-            if [ -e "$i" ]; then ln -s "$i" "$data/icons/FableOS/breeze/$n.svg"; break; fi
-        done
-    done < "$here/icons/breeze-names"
-    break
-done
+"$here/icons/link-breeze.sh" "$data/icons/FableOS/breeze"
 
 # The lens that bends windows is a KWin plugin, so it is built for this machine's exact KWin.
 plug=$data/fable-os/plugins/kwin/effects/plugins/fable_lens.so
@@ -59,6 +54,13 @@ if "$here/lens/build.sh" "$plug.new" 2>"$data/fable-os/lens-build.log"; then
     lens="Log out and in once to switch on the lens that bends windows behind the dock."
 else
     lens="The window-bending lens could not be built (needs a C++ compiler and the KWin development package), so the glass bends the wallpaper only. Details: $data/fable-os/lens-build.log"
+fi
+else
+    # Copies from an earlier per-user install would hide the packaged ones.
+    rm -rf "$data/plasma/fableos" "$data/plasma/desktoptheme/FableOS" "$data/wallpapers/FableOS" "$data/icons/FableOS" "$data"/plasma/plasmoids/org.fableos.*
+    rm -rf "$data/fable-os/plugins"
+    rm -f "$data/color-schemes/FableOS.colors" "$conf/plasma-workspace/env/fable-os.sh" "$data/fable-os/lens-trial"
+    lens="Log out and in once to switch on the lens that bends windows behind the dock."
 fi
 
 # First of these fonts that is installed; none is downloaded.
@@ -72,10 +74,11 @@ dbus-send --session --type=signal /KDEPlatformTheme org.kde.KDEPlatformTheme.ref
 for g in 0 1 2 3 4 5; do dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:$g; done
 plasma-apply-colorscheme FableOS >/dev/null
 plasma-apply-desktoptheme FableOS >/dev/null
+kwriteconfig6 --file kwinrc --group Plugins --key fable_lensEnabled true
 kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnLeft XIA
 kwriteconfig6 --file kwinrc --group org.kde.kdecoration2 --key ButtonsOnRight ""
 dbus-send --session --type=method_call --dest=org.kde.KWin /KWin org.kde.KWin.reconfigure
-[ -n "$again" ] || plasma-apply-wallpaperimage "$data/wallpapers/FableOS" >/dev/null
+[ -n "$again" ] || plasma-apply-wallpaperimage "$share/wallpapers/FableOS" >/dev/null
 
 if [ -n "$again" ]; then  # plasmashell keeps old widget code loaded
     say "Restarting the Plasma shell..."
@@ -89,5 +92,5 @@ if [ -z "$again" ] || [ -n "${1:-}" ]; then
     layout() { dbus-send --session --print-reply --dest=org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript string:"var clear = $1; $(cat "$here/layout.js")" >/dev/null; }
     layout true; sleep 1; layout false    # old widgets must be gone before new ones can take their places
 fi
-say "Fable OS is on. Click the weather widget to set your city. Run ./uninstall.sh to go back."
+say "Fable OS is on. Click the weather widget to set your city. $undo to go back."
 say "$lens"

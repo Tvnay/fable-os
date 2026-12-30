@@ -8,8 +8,19 @@ A liquid glass desktop and app store for Arch-based Linux, growing step by step 
 | --- | --- | --- |
 | [`desktop/`](desktop/) | Top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch, CachyOS and other Arch-based systems |
+| [`packages/`](packages/) | Both of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | CachyOS. On plain Arch, install `brave-bin` from the AUR first |
 
 ## Install
+
+As packages, which pacman then keeps track of:
+
+    git clone https://github.com/Tvnay/fable-os.git
+    cd fable-os/packages
+    makepkg -s
+    sudo pacman -U *.pkg.tar.zst
+    fable-desktop on         # for your user; `fable-desktop off` puts the old desktop back
+
+Or for your user only, without root:
 
     git clone https://github.com/Tvnay/fable-os.git
     cd fable-os
@@ -20,7 +31,7 @@ A liquid glass desktop and app store for Arch-based Linux, growing step by step 
 
 1. Desktop: done, first version
 2. Fable Store: done, first version
-3. System packages: `fable-desktop`, `fable-lens`, `fable-store` and `fable-os`, installed with pacman onto an existing system
+3. System packages: done, first version. Next: a package repository, so updates arrive with `pacman -Syu`
 4. An installable OS image
 
 This is an early project, tested on one laptop with Plasma 6.8. Read what the scripts do before you run them.
