@@ -70,7 +70,7 @@ The store never calls an AUR package "safe". It says what it knows.
 - One list, one button. System packages always update together, then Flatpak, then AUR.
 - AUR updates that need a look wait for the user and don't block the rest.
 - If installing fails because the local package list is out of date, offer a full update. Never refresh the list for one package alone.
-- Snapshots are left to the system: distros such as CachyOS already take one around every pacman change.
+- Snapshots are left to the system: some distros already take one around every pacman change.
 
 ### When things go wrong
 - No network: search and removal still work, and installs say why they can't.
@@ -120,4 +120,4 @@ Module layout, index format, exact Slint styling, wording of small messages.
 - `fable-store`
 - `fable-os`: installs all of the above and sets the defaults
 
-They install onto an existing Arch or CachyOS system, so moving to Fable OS needs no reinstall.
+They install onto an existing Arch or Arch-based system, so moving to Fable OS needs no reinstall.

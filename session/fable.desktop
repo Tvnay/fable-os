@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Fable OS
+Comment=The Fable OS desktop, written in Rust
+Exec=/usr/bin/fable-session
+TryExec=/usr/bin/fable-session
+Type=Application
+DesktopNames=Fable

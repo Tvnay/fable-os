@@ -1,0 +1,30 @@
+# Fable Files
+
+![Fable Files](../docs/files.png)
+
+A two-pane file manager in Rust. Open a folder on each side, then copy or move between them with one key or by dragging.
+
+| Key | Does |
+| --- | --- |
+| Tab | Switch panes |
+| Enter, Backspace | Open, go to the folder above |
+| Space, Ctrl or Shift with a click | Select several |
+| F2, F3, F4 | Rename, view, edit |
+| F5, F6 | Copy or move to the other pane |
+| F7, F8 | New folder, move to the trash (with Shift: delete forever) |
+| Ctrl+C, X, V, Z | Copy, cut, paste, undo the last move or rename |
+| Ctrl+T, W, H, F, L | New tab, close tab, hidden files, filter, command line |
+
+Dragging moves; hold Ctrl to copy. The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
+
+## How it looks after your files
+
+- Nothing is overwritten. When a name is taken you choose: keep both, replace, or skip. Replace moves the old one to the trash.
+- A copy grows under a hidden name and appears only when it is complete, so a cancelled copy leaves nothing half done.
+- Moving to another drive removes the original only after the whole copy is there.
+
+`cargo test` checks all of this on real files in a temporary folder.
+
+## Not there yet
+
+Previews of pictures, phones, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.

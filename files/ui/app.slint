@@ -1,0 +1,420 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+
+export struct Row { icon: image, name: string, stem: string, ending: string, size: string, date: string, dir: bool, picked: bool, faded: bool, label: int }
+export struct Place { name: string, icon: image, drive: bool, mounted: bool, eject: bool, here: bool }
+export struct Side { rows: [Row], tabs: [string], tab: int, crumbs: [string], sort: int, down: bool, foot: string, empty: string }
+
+global C {
+    out property <color> page: #1e1e21;
+    out property <color> bar: #37373b;
+    out property <color> line: #00000070;
+    out property <color> text: #ffffff;
+    out property <color> dim: #c9c9d1;
+    out property <color> accent: #8d3a92;
+    out property <[color]> labels: [transparent, #ff5f57, #ff9f0a, #ffd60a, #32d74b, #0a84ff, #bf5af2, #98989d];
+}
+component Label inherits Text { color: C.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+
+component Glyph inherits Path {
+    in property <color> ink: C.text;
+    width: 16px; height: 16px; viewbox-width: 24; viewbox-height: 24; stroke: ink; stroke-width: 1.7px;
+}
+
+component Tool inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 30px; height: 26px; border-radius: 7px;
+    background: t.pressed ? #ffffff40 : t.has-hover && enabled ? #ffffff26 : on ? #ffffff1c : transparent;
+    opacity: enabled ? 1 : 0.35;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
+    Glyph { commands: root.glyph; }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.text}"); }
+}
+component Key-button inherits Rectangle {
+    in property <string> key;
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> strong;
+    callback clicked();
+    height: 24px; border-radius: 5px; horizontal-stretch: 1; min-width: 60px; preferred-width: 110px;
+    background: strong ? (t.has-hover ? #a64bab : C.accent) : !enabled ? #ffffff12 : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff26;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
+    Label { text: (root.key != "" ? "[" + root.key + "]  " : "") + root.text; horizontal-alignment: center; width: 100%; height: 100%; color: root.enabled ? C.text : #ffffff80; font-weight: 600; }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+
+component Entry inherits Rectangle {
+    in property <Row> it;
+    in property <bool> grid;
+    in property <bool> active;
+    in property <bool> current;
+    in property <bool> odd;
+    in property <bool> wide;
+    in property <data-transfer> data;
+    callback press(bool, bool, bool, Point);
+    callback click(bool, bool);
+    callback open();
+    callback take(bool);
+    border-radius: grid ? 9px : 0px;
+    background: drop.has-drag ? #0a6fe0 : it.picked ? (active ? C.accent : #5a5a62) : t.has-hover ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
+    border-width: current && active ? 1px : 0px; border-color: #d98ade;
+    accessible-role: list-item; accessible-label: it.name; accessible-item-selected: it.picked; accessible-description: it.dir ? "Folder" : it.size + ", " + it.date;
+    if !grid: HorizontalLayout {
+        padding-left: 8px; padding-right: 8px; spacing: 8px; opacity: root.it.faded ? 0.55 : 1;
+        VerticalLayout { alignment: center; Image { source: root.it.icon; width: 17px; height: 17px; image-fit: contain; } }
+        if root.it.label > 0: VerticalLayout { alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: C.labels[root.it.label]; } }
+        Label { text: root.wide ? root.it.stem : root.it.name; horizontal-stretch: 1; min-width: 40px; preferred-width: 40px; }
+        if root.wide: Label { text: root.it.ending; width: 58px; color: C.dim; }
+        Label { text: root.it.size; width: 62px; horizontal-alignment: right; color: root.it.picked ? C.text : C.dim; }
+        Label { text: root.it.date; width: 112px; color: root.it.picked ? C.text : C.dim; }
+    }
+    if grid: VerticalLayout {
+        padding: 6px; spacing: 3px; opacity: root.it.faded ? 0.55 : 1;
+        Image { source: root.it.icon; height: 48px; image-fit: contain; }
+        Text { text: root.it.name; color: C.text; font-size: 11px; horizontal-alignment: center; vertical-alignment: top; wrap: word-wrap; overflow: elide; vertical-stretch: 1; }
+        if root.it.label > 0: HorizontalLayout { alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: C.labels[root.it.label]; } }
+    }
+    drop := DropArea {
+        enabled: root.it.dir;
+        can-drop(e) => { e.proposed-action }
+        dropped(e) => { root.take(e.proposed-action == DragAction.copy); e.proposed-action }
+        DragArea {
+            enabled: root.it.name != ".."; data: root.data; allow-copy: true; allow-move: true;
+            t := TouchArea {
+                pointer-event(e) => {
+                    if e.kind == PointerEventKind.down { root.press(e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); }
+                    if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { root.click(e.modifiers.control, e.modifiers.shift); }
+                }
+                double-clicked => { root.open(); }
+            }
+        }
+    }
+}
+
+component Head inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> down;
+    callback clicked();
+    background: t.has-hover ? #ffffff1a : transparent;
+    accessible-role: button; accessible-label: "Sort by " + text; accessible-action-default => { root.clicked(); }
+    Label { x: 0; width: 100%; height: 100%; text: root.text + (root.on ? (root.down ? "  ⌄" : "  ⌃") : ""); font-weight: 600; font-size: 11.5px; }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Pane inherits Rectangle {
+    in property <Side> side;
+    in property <bool> active;
+    in property <int> current;
+    in property <bool> grid;
+    in property <data-transfer> data;
+    out property <int> cols: grid ? max(1, floor(list.width / 104px)) : 1;
+    property <bool> wide: self.width > 420px;
+    callback to-tab(int);
+    callback add-tab();
+    callback close-tab(int);
+    callback crumb(int);
+    callback sort(int);
+    callback press(int, bool, bool, bool, Point);
+    callback click(int, bool, bool);
+    callback open(int);
+    callback take(int, bool);
+    public function reveal(i: int) { list.ensure-row-visible(floor(i / root.cols), ScrollBehavior.instant); }
+    background: C.page; clip: true;
+    VerticalLayout {
+        x: 0; y: 0; width: root.width; height: root.height;
+        Rectangle {
+            height: 26px; background: #2a2a2d;
+            HorizontalLayout {
+                for name[i] in root.side.tabs: Rectangle {
+                    horizontal-stretch: 1; preferred-width: 120px; max-width: 220px; min-width: 40px; background: i == root.side.tab ? C.page : tt.has-hover ? #ffffff14 : transparent;
+                    accessible-role: tab; accessible-label: name; accessible-item-selected: i == root.side.tab; accessible-action-default => { root.to-tab(i); }
+                    Label { text: name; width: parent.width - 40px; height: 100%; horizontal-alignment: center; color: i == root.side.tab ? C.text : C.dim; font-weight: i == root.side.tab ? 600 : 400; }
+                    tt := TouchArea { clicked => { root.to-tab(i); } }
+                    if root.side.tabs.length > 1: Rectangle {
+                        x: parent.width - 20px; width: 16px; height: 16px; border-radius: 8px; background: x.has-hover ? #ffffff30 : transparent;
+                        accessible-role: button; accessible-label: "Close tab " + name; accessible-action-default => { root.close-tab(i); }
+                        Glyph { width: 8px; height: 8px; commands: "M4 4L20 20M20 4L4 20"; ink: C.dim; }
+                        x := TouchArea { clicked => { root.close-tab(i); } }
+                    }
+                }
+                Tool { text: "New tab"; glyph: "M12 5V19M5 12H19"; clicked => { root.add-tab(); } }
+                Rectangle { horizontal-stretch: 0.01; }
+            }
+        }
+        Rectangle {
+            height: 24px; clip: true; background: #232326;
+            HorizontalLayout {
+                alignment: start; padding-left: 4px;
+                for name[i] in root.side.crumbs: Rectangle {
+                    property <bool> last: i == root.side.crumbs.length - 1;
+                    background: !last && ct.has-hover ? #ffffff1a : transparent;
+                    accessible-role: button; accessible-label: "Go to " + name; accessible-action-default => { root.crumb(i); }
+                    if last: Path { width: 100%; height: 18px; viewbox-width: self.width / 1px; viewbox-height: 18; fill: root.active ? C.accent : #55555c;
+                        MoveTo { x: 0; y: 0; } LineTo { x: parent.width / 1px - 9; y: 0; } LineTo { x: parent.width / 1px; y: 9; } LineTo { x: parent.width / 1px - 9; y: 18; } LineTo { x: 0; y: 18; } Close {} }
+                    HorizontalLayout { padding-left: 7px; padding-right: last ? 15px : 2px; spacing: 6px; Label { text: name; font-weight: last ? 600 : 400; } if !last: Label { text: "›"; color: C.dim; } }
+                    ct := TouchArea { clicked => { root.crumb(i); } }
+                }
+            }
+        }
+        if !root.grid: Rectangle {
+            height: 22px; background: #2a2a2d;
+            HorizontalLayout {
+                padding-left: 33px; padding-right: 8px; spacing: 8px;
+                Head { text: "Name"; on: root.side.sort == 0; down: root.side.down; horizontal-stretch: 1; clicked => { root.sort(0); } }
+                if root.wide: Head { text: "Extension"; width: 58px; on: root.side.sort == 1; down: root.side.down; clicked => { root.sort(1); } }
+                Head { text: "Size"; width: 62px; on: root.side.sort == 2; down: root.side.down; clicked => { root.sort(2); } }
+                Head { text: "Date Modified"; width: 112px; on: root.side.sort == 3; down: root.side.down; clicked => { root.sort(3); } }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: base.has-drag ? #0a6fe030 : transparent;
+            base := DropArea {
+                can-drop(e) => { e.proposed-action }
+                dropped(e) => { root.take(-1, e.proposed-action == DragAction.copy); e.proposed-action }
+                TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.press(-1, e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); } } }
+                list := ListView {
+                    width: 100%; height: min(parent.height, ceil(root.side.rows.length / root.cols) * (root.grid ? 100px : 21px)); y: 0;
+                    for line in ceil(root.side.rows.length / root.cols): Rectangle {
+                        height: root.grid ? 100px : 21px;
+                        for c in root.cols: Rectangle {
+                            property <int> i: line * root.cols + c;
+                            x: root.grid ? c * 104px + 4px : 0px; width: root.grid ? 100px : parent.width; height: root.grid ? 96px : 21px;
+                            if i < root.side.rows.length: Entry {
+                                width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; active: root.active; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data;
+                                press(c, s, r, p) => { root.press(i, c, s, r, p); }
+                                click(c, s) => { root.click(i, c, s); }
+                                open => { root.open(i); }
+                                take(copy) => { root.take(i, copy); }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.side.empty != "": Label { y: 60px; height: 40px; width: 100%; text: root.side.empty; color: C.dim; font-size: 13px; horizontal-alignment: center; }
+        }
+        Rectangle { height: 22px; background: #2a2a2d; Label { x: 8px; width: parent.width - 16px; height: 100%; text: root.side.foot; font-size: 11px; color: C.dim; } }
+    }
+}
+
+export component App inherits Window {
+    title: "Fable Files";
+    icon: @image-url("files.svg");
+    background: C.page;
+    preferred-width: 1080px; preferred-height: 540px; min-width: 640px; min-height: 380px;
+    default-font-size: 12px;
+
+    in-out property <Side> left;
+    in-out property <Side> right;
+    in-out property <int> left-current;
+    in-out property <int> right-current;
+    in-out property <int> active;                  // 0 left, 1 right
+    in-out property <bool> two: true;
+    in-out property <bool> grid;
+    in-out property <bool> hidden;
+    in-out property <bool> show-places: true;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    in property <[Place]> places;
+    in property <data-transfer> data;
+    in property <string> path;
+    in property <string> free;
+    in property <float> used;
+    in property <string> status;
+    in property <bool> failed;
+    in property <bool> busy;
+    in property <int> count;                      // selected items
+    in property <bool> trash;                     // the folder shown is the trash
+    in property <bool> archive;
+    in property <bool> can-undo;
+    in property <[string]> apps;
+    in property <[image]> dots;
+    in property <string> ask;
+    in property <string> ask-text;
+    in property <bool> ask-field;
+    in property <[string]> ask-buttons;
+    out property <int> left-cols: l.cols;
+    out property <int> right-cols: r.cols;
+
+    callback act(string);
+    callback key(string, bool, bool) -> bool;
+    callback tab(int, int);
+    callback close-tab(int, int);
+    callback crumb(int, int);
+    callback sort(int, int);
+    callback press(int, int, bool, bool);
+    callback click(int, int, bool, bool);
+    callback open(int, int);
+    callback take(int, int, bool);
+    callback place(int);
+    callback eject(int);
+    callback filter(string);
+    callback run(string);
+    callback open-with(int);
+    callback label(int);
+    callback answer(int, string);
+
+    public function reveal(p: int, i: int) { if p == 0 { l.reveal(i); } else { r.reveal(i); } }
+    public function focus-list() { keys.focus(); }
+    public function focus-filter() { search.focus(); }
+    public function focus-command() { line.focus(); }
+    public function clear-filter() { search.text = ""; }
+    public function ask-focus(text: string) { if root.ask-field { field.text = text; field.focus(); field.select-all(); } else { keys.focus(); } }
+
+    forward-focus: keys;
+    menu := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem { title: "Open"; enabled: root.count > 0; activated => { root.act("open"); } }
+            Menu { title: "Open With"; enabled: root.apps.length > 0; for a[i] in root.apps: MenuItem { title: a; activated => { root.open-with(i); } } }
+            MenuItem { title: "Open Terminal Here"; activated => { root.act("terminal"); } }
+            MenuSeparator {}
+            MenuItem { title: "Cut"; enabled: root.count > 0; activated => { root.act("cut"); } }
+            MenuItem { title: "Copy"; enabled: root.count > 0; activated => { root.act("copy"); } }
+            MenuItem { title: "Paste"; enabled: !root.trash; activated => { root.act("paste"); } }
+            MenuItem { title: "Rename…"; enabled: root.count == 1 && !root.trash; activated => { root.act("rename"); } }
+            MenuItem { title: "New Folder…"; enabled: !root.trash; activated => { root.act("mkdir"); } }
+            MenuSeparator {}
+            if !root.archive: MenuItem { title: "Compress"; enabled: root.count > 0 && !root.trash; activated => { root.act("compress"); } }
+            if root.archive: MenuItem { title: "Extract"; activated => { root.act("extract"); } }
+            MenuItem { title: "Copy Paths"; enabled: root.count > 0; activated => { root.act("paths"); } }
+            MenuItem { title: "Copy Names"; enabled: root.count > 0; activated => { root.act("names"); } }
+            MenuItem { title: "Get Info"; enabled: root.count > 0; activated => { root.act("info"); } }
+            Menu {
+                title: "Label"; enabled: root.count > 0 && !root.trash;
+                for name[i] in ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"]: MenuItem { title: name; icon: root.dots[i]; activated => { root.label(i); } }
+            }
+            MenuSeparator {}
+            if !root.trash: MenuItem { title: "Move to Trash"; enabled: root.count > 0; activated => { root.act("trash"); } }
+            if root.trash: MenuItem { title: "Put Back"; enabled: root.count > 0; activated => { root.act("put-back"); } }
+            if root.trash: MenuItem { title: "Delete Forever…"; enabled: root.count > 0; activated => { root.act("delete"); } }
+            if root.trash: MenuItem { title: "Empty Trash…"; activated => { root.act("empty"); } }
+        }
+        keys := FocusScope {
+            key-pressed(e) => {
+                if e.text == Key.Menu { menu.show({ x: root.width / 3, y: root.height / 3 }); return accept; }
+                if root.key(e.text, e.modifiers.control, e.modifiers.shift) { accept } else { reject }
+            }
+            VerticalLayout {
+                Rectangle {
+                    height: 38px; background: C.bar;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; spacing: 3px;
+                        VerticalLayout { alignment: center; HorizontalLayout { spacing: 3px;
+                            Tool { text: "Back"; enabled: root.can-back; glyph: "M15 4L7 12L15 20"; clicked => { root.act("back"); } }
+                            Tool { text: "Forward"; enabled: root.can-forward; glyph: "M9 4L17 12L9 20"; clicked => { root.act("forward"); } }
+                            Tool { text: "Reload"; glyph: "M19 12A7 7 0 1 1 16.5 6.6M17 2.5V7H12.5"; clicked => { root.act("reload"); } }
+                            Tool { text: "Get info"; enabled: root.count > 0; glyph: "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 11V16.5M12 7.2V8"; clicked => { root.act("info"); } }
+                        } }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; HorizontalLayout { spacing: 3px;
+                            Tool { text: "Icons"; on: root.grid; glyph: "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z"; clicked => { root.grid = true; } }
+                            Tool { text: "List"; on: !root.grid; glyph: "M8 6H20M8 12H20M8 18H20M4 6H4.6M4 12H4.6M4 18H4.6"; clicked => { root.grid = false; } }
+                        } }
+                        Rectangle { horizontal-stretch: 1; }
+                        VerticalLayout { alignment: center; HorizontalLayout { spacing: 3px;
+                            Tool { text: "Hidden files"; on: root.hidden; glyph: "M2.5 12C7 5 17 5 21.5 12C17 19 7 19 2.5 12M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9"; clicked => { root.act("hidden"); } }
+                            Tool { text: "Places"; on: root.show-places; glyph: "M3 5H21V19H3ZM9 5V19"; clicked => { root.show-places = !root.show-places; } }
+                            Tool { text: "Two panes"; on: root.two; glyph: "M3 5H21V19H3ZM12 5V19"; clicked => { root.act("two"); } }
+                            Tool { text: "Terminal"; glyph: "M3 4H21V20H3ZM7 9L10 12L7 15M12 15H16"; clicked => { root.act("terminal"); } }
+                        } }
+                        VerticalLayout { alignment: center; padding-left: 8px; search := LineEdit { width: 150px; height: 27px; font-size: 12px; placeholder-text: "Filter this folder"; accessible-label: "Filter this folder"; edited(t) => { root.filter(t); } accepted => { keys.focus(); }
+                            key-pressed(e) => { if e.text == Key.Escape { self.text = ""; root.filter(""); keys.focus(); return accept; } reject } } }
+                    }
+                }
+                Rectangle { height: 1px; background: C.line; }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    if root.show-places: Rectangle {
+                        width: 142px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+                        VerticalLayout {
+                            padding-top: 10px; alignment: start;
+                            for p[i] in root.places: VerticalLayout {
+                                if i == 0 || p.drive != root.places[max(0, i - 1)].drive: Label { height: 26px; text: p.drive ? "   DEVICES" : "   FAVORITES"; font-size: 10px; font-weight: 700; color: #ffffffb0; }
+                                Rectangle {
+                                    height: 25px; background: p.here ? #ffffff2e : pt.has-hover ? #ffffff1a : transparent;
+                                    accessible-role: button; accessible-label: p.name; accessible-action-default => { root.place(i); }
+                                    pt := TouchArea { clicked => { root.place(i); } }
+                                    HorizontalLayout { padding-left: 12px; padding-right: 6px; spacing: 7px; opacity: p.drive && !p.mounted ? 0.65 : 1;
+                                        VerticalLayout { alignment: center; Image { source: p.icon; width: 17px; height: 17px; image-fit: contain; } }
+                                        Label { text: p.name; horizontal-stretch: 1; min-width: 20px; }
+                                    }
+                                    if p.eject: Tool { x: parent.width - 28px; width: 24px; height: 22px; text: "Eject " + p.name; glyph: "M5 15H19L12 5ZM5 19H19"; clicked => { root.eject(i); } }
+                                }
+                            }
+                        }
+                    }
+                    l := Pane {
+                        horizontal-stretch: 1; preferred-width: 200px; side: root.left; active: root.active == 0; current: root.left-current; grid: root.grid; data: root.data;
+                        visible: true;
+                        to-tab(i) => { root.tab(0, i); } add-tab => { root.tab(0, -1); } close-tab(i) => { root.close-tab(0, i); } crumb(i) => { root.crumb(0, i); } sort(k) => { root.sort(0, k); }
+                        press(i, c, s, right, p) => { keys.focus(); root.press(0, i, c, s); if right { menu.show(p); } }
+                        click(i, c, s) => { root.click(0, i, c, s); } open(i) => { root.open(0, i); } take(i, copy) => { root.take(0, i, copy); }
+                    }
+                    Rectangle { width: root.two ? 5px : 0px; background: C.bar; }
+                    r := Pane {
+                        horizontal-stretch: root.two ? 1 : 0; preferred-width: root.two ? 200px : 0px; max-width: root.two ? 10000px : 0px; min-width: 0px; side: root.right; active: root.active == 1; current: root.right-current; grid: root.grid; data: root.data;
+                        visible: root.two;
+                        to-tab(i) => { root.tab(1, i); } add-tab => { root.tab(1, -1); } close-tab(i) => { root.close-tab(1, i); } crumb(i) => { root.crumb(1, i); } sort(k) => { root.sort(1, k); }
+                        press(i, c, s, right, p) => { keys.focus(); root.press(1, i, c, s); if right { menu.show(p); } }
+                        click(i, c, s) => { root.click(1, i, c, s); } open(i) => { root.open(1, i); } take(i, copy) => { root.take(1, i, copy); }
+                    }
+                }
+                Rectangle {
+                    background: C.bar;
+                    VerticalLayout {
+                        padding: 6px; padding-left: 10px; padding-right: 10px; spacing: 6px;
+                        line := LineEdit { height: 25px; font-size: 12px; placeholder-text: "Type a folder to go to, or a command to run here"; accessible-label: "Folder or command"; accepted(t) => { root.run(t); self.text = ""; keys.focus(); }
+                            key-pressed(e) => { if e.text == Key.Escape { self.text = ""; keys.focus(); return accept; } reject } }
+                        HorizontalLayout {
+                            spacing: 7px;
+                            Key-button { key: "F3"; text: "View"; enabled: root.count > 0; clicked => { root.act("open"); } }
+                            Key-button { key: "F4"; text: "Edit"; enabled: root.count > 0; clicked => { root.act("edit"); } }
+                            Key-button { key: "F5"; text: "Copy"; enabled: root.count > 0 && root.two && !root.busy; clicked => { root.act("copy-over"); } }
+                            Key-button { key: "F6"; text: "Move"; enabled: root.count > 0 && root.two && !root.busy; clicked => { root.act("move-over"); } }
+                            Key-button { key: "F7"; text: "New Folder"; enabled: !root.trash; clicked => { root.act("mkdir"); } }
+                            Key-button { key: "F8"; text: root.trash ? "Delete" : "Trash"; enabled: root.count > 0; clicked => { root.act(root.trash ? "delete" : "trash"); } }
+                            Key-button { text: "Close"; clicked => { root.act("close"); } }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Label { height: 18px; horizontal-stretch: 1; min-width: 50px; preferred-width: 50px; text: root.status != "" ? root.status : root.path; color: root.failed ? #ffb0a8 : C.text; accessible-role: text; accessible-label: self.text; }
+                            if root.busy: Key-button { height: 18px; horizontal-stretch: 0; text: "Cancel"; clicked => { root.act("cancel"); } }
+                            if !root.busy && root.can-undo: Key-button { height: 18px; horizontal-stretch: 0; text: "Undo"; clicked => { root.act("undo"); } }
+                            Rectangle {
+                                width: 170px; height: 18px; border-radius: 4px; background: #ffffff1f; clip: true;
+                                Rectangle { x: 0; width: parent.width * root.used; background: root.used > 0.92 ? #c8402f : #b08a1e; }
+                                Label { width: 100%; height: 100%; horizontal-alignment: center; text: root.free; font-size: 11px; font-weight: 600; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Rectangle {
+        visible: root.ask != ""; background: #00000090;
+        TouchArea { scroll-event(e) => { accept } }
+        Rectangle {
+            width: min(430px, parent.width - 40px); height: box.preferred-height; border-radius: 14px; background: #303035; border-width: 1px; border-color: #ffffff2e;
+            accessible-role: groupbox; accessible-label: root.ask;
+            box := VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text { text: root.ask; color: C.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                if root.ask-text != "": Text { text: root.ask-text; color: C.dim; font-size: 12px; wrap: word-wrap; }
+                field := LineEdit { visible: root.ask-field; height: root.ask-field ? 30px : 0px; accessible-label: root.ask; accepted(t) => { root.answer(0, t); }
+                    key-pressed(e) => { if e.text == Key.Escape { root.answer(-1, ""); return accept; } reject } }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    if root.ask-buttons[0] != "Close": Key-button { height: 28px; text: "Cancel"; clicked => { root.answer(-1, ""); } }
+                    for b[i] in root.ask-buttons: Key-button { height: 28px; strong: i == 0; text: b; clicked => { root.answer(i, field.text); } }
+                }
+            }
+        }
+    }
+}

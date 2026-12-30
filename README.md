@@ -1,15 +1,17 @@
 # Fable OS
 
-A liquid glass desktop and app store for Arch-based Linux, growing step by step into its own operating system.
+A liquid glass desktop and app store for Arch Linux, growing step by step into its own Arch-based operating system.
 
-![Fable Store on the Fable OS desktop](docs/store.png)
+![Fable OS as its own session](docs/session.png)
 
 | Part | What it is | Works on |
 | --- | --- | --- |
-| [`desktop/`](desktop/) | Top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
-| [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch, CachyOS and other Arch-based systems |
-| [`packages/`](packages/) | Both of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | CachyOS. On plain Arch, install `brave-bin` from the AUR first |
-| [`wm/`](wm/) | Fable's own window manager in Rust: cosmic-comp with the glass lens and Mac-style window buttons | In progress: runs in a test window, not as a full session yet |
+| [`shell/`](shell/) | Fable's own bar, dock, Dynamic Island, Start menu, control centre, widgets and notifications, in Rust | Arch and Arch-based systems, as a separate login |
+| [`wm/`](wm/) | The window manager under it, in Rust: cosmic-comp with the glass lens and Mac-style window buttons | Same |
+| [`desktop/`](desktop/) | The same look for people who stay on KDE Plasma: top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
+| [`files/`](files/) | Fable Files, a two-pane file manager in Rust | Any Linux with Wayland |
+| [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
+| [`packages/`](packages/) | All of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | Arch. Install `brave-bin` from the AUR first |
 | [`image/`](image/) | The apps and drivers the OS image will contain | Planned |
 
 ## Install
@@ -20,7 +22,10 @@ As packages, which pacman then keeps track of:
     cd fable-os/packages
     makepkg -s
     sudo pacman -U *.pkg.tar.zst
-    fable-desktop on         # for your user; `fable-desktop off` puts the old desktop back
+
+Then log out and pick **Fable OS** on the login screen. Your current desktop stays in that list, unchanged.
+
+To have the look in KDE Plasma instead: `fable-desktop on`, and `fable-desktop off` puts the old desktop back.
 
 Or for your user only, without root:
 
@@ -34,11 +39,11 @@ Or for your user only, without root:
 1. Desktop: done, first version
 2. Fable Store: done, first version
 3. System packages: done, first version. Next: a package repository, so updates arrive with `pacman -Syu`
-4. Fable's own desktop in Rust, replacing KDE Plasma. The window manager is started; next are the bar, dock, Start menu, control centre, widgets and settings
-5. An installable OS image
+4. Fable's own desktop in Rust: first version, as a separate login. Next: Fable Settings, a lock and login screen, and a terminal
+5. An installable OS image on plain Arch
 
 This is an early project, tested on one laptop with Plasma 6.8. Read what the scripts do before you run them.
 
 ## Licences
 
-`store/` is GPL-3.0, and `wm/` is GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT. App names and logos belong to their owners.
+`store/` and `files/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT. App names and logos belong to their owners.

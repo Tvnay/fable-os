@@ -1,0 +1,29 @@
+#!/bin/sh
+# Starts Fable OS from the login screen: the window manager, and inside it the shell. Leaving the shell logs out.
+share=/usr/share/fable-os/session
+vars="XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_MENU_PREFIX QT_QPA_PLATFORMTHEME"
+
+if [ "$1" != inside ]; then
+    export XDG_CURRENT_DESKTOP=Fable XDG_SESSION_TYPE=wayland
+    export XDG_DATA_DIRS="$share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    export XDG_CONFIG_DIRS="$share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
+    # KDE apps keep their icons, colours and "Open with" lists.
+    export XDG_MENU_PREFIX=plasma- QT_QPA_PLATFORMTHEME=kde
+    /usr/lib/fable-os/fable-wm "$0" inside
+    status=$?
+    # The next login may be another desktop.
+    systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY $vars
+    exit $status
+fi
+
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
+/usr/lib/polkit-kde-authentication-agent-1 &
+lock='pidof swaylock || swaylock -f -c 1d1e23'
+swayidle -w timeout 600 "$lock" before-sleep "$lock" lock "$lock" &
+
+# The shell ends with success only on "Log Out". After a crash it comes straight back, but not forever.
+for try in 1 2 3 4 5 6 7 8 9 10; do
+    fable-shell && exit 0
+    sleep 1
+done
+exit 1

@@ -1,0 +1,695 @@
+//! What each panel looks like and what can be clicked in it. No Wayland in here.
+use crate::{
+    apps::{App, Apps},
+    draw::{Art, At, Look, Painter, Rect, Scene},
+    sys::{Media, Mode, Note, Now, Status, Weather},
+};
+use std::{fmt::Write, time::Instant};
+
+pub const BAR: f32 = 28.;
+pub const ISLAND: (f32, f32) = (400., 160.);
+/// Room above and beside the dock for grown icons and names.
+pub const DOCK_TOP: f32 = 46.;
+pub const DOCK_SIDE: f32 = 40.;
+/// The gap under the dock. It belongs to the dock, so the mouse can rest at the very edge.
+pub const DOCK_GAP: f32 = 5.;
+pub const CENTRE: (f32, f32) = (308., 396.);
+/// Corner radius of the controls in it.
+pub const PANE: f32 = 22.;
+pub const MENU_WIDTH: f32 = 214.;
+const GAP: f32 = 11.;
+const GOLD: &str = "#f5c84c";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Wallpaper,
+    Clock,
+    Calendar,
+    Weather,
+    Bar,
+    Dock,
+    Island,
+    /// Invisible, behind open panels: a click anywhere else closes them.
+    Outside,
+    Start,
+    Centre,
+    Menu,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    Nothing,
+    FableMenu,
+    Start,
+    Centre,
+    Island,
+    AllApps(bool),
+    Launch(String),
+    /// Dock click: start, bring forward, or minimise.
+    Task(String),
+    Pin(bool, String),
+    CloseApp(String),
+    Run(&'static str),
+    Screenshot,
+    Wifi,
+    Bluetooth,
+    Focus,
+    Mode(Mode),
+    Mute,
+    Volume,
+    Bright,
+    Player(&'static str),
+    Power(&'static str),
+    NoteClicked,
+}
+
+pub struct Win {
+    pub key: u32,
+    pub app: String,
+    pub title: String,
+    pub active: bool,
+    pub minimised: bool,
+    pub covers: bool,
+    pub fullscreen: bool,
+    pub last: u64,
+    /// Where it is on the main screen.
+    pub at: Rect,
+}
+
+/// What the island tells for a few seconds.
+#[derive(Clone)]
+pub enum Flash {
+    Volume,
+    Bright,
+    Power(u8, bool),
+    Mode(Mode),
+    Note(Note),
+}
+
+pub struct Ui {
+    pub paint: Painter,
+    pub apps: Apps,
+    pub sys: Status,
+    pub media: Option<Media>,
+    pub weather: Weather,
+    pub power: Option<(u8, bool)>,
+    pub wins: Vec<Win>,
+    pub screen: (f32, f32),
+    pub query: String,
+    pub all: bool,
+    pub sel: Option<usize>,
+    pub scroll: usize,
+    pub menu: Vec<(String, Act)>,
+    pub menu_at: (f32, f32),
+    /// The power action waiting for its second click.
+    pub sure: Option<&'static str>,
+    pub quiet: bool,
+    pub open: Vec<Kind>,
+    pub flash: Option<(Flash, Instant)>,
+    pub big: bool,
+    pub size: (f32, f32),
+    pub speed: (f32, f32),
+    pub near: f32,
+    pub started: Instant,
+    /// Wallpaper brightness, 32 by 18 samples.
+    pub light: Vec<f32>,
+}
+
+pub struct Tile {
+    pub id: String,
+    pub name: String,
+    pub open: bool,
+}
+
+fn contains(ptr: Option<(f32, f32)>, r: Rect) -> bool {
+    ptr.is_some_and(|p| r.has(p))
+}
+
+impl Ui {
+    pub fn tiles(&self) -> Vec<Tile> {
+        let mut v: Vec<Tile> = self.apps.dock.iter().filter_map(|id| self.apps.get(id)).map(|a| Tile { id: a.id.clone(), name: a.name.clone(), open: false }).collect();
+        for w in &self.wins {
+            match v.iter_mut().find(|t| t.id == w.app) {
+                Some(t) => t.open = true,
+                None => v.push(Tile { id: w.app.clone(), name: self.apps.get(&w.app).map_or(if w.app.is_empty() { &w.title } else { &w.app }, |a| &a.name).clone(), open: true }),
+            }
+        }
+        v
+    }
+
+    fn cell(&self) -> f32 {
+        let n = self.tiles().len() as f32 + 2.;
+        ((self.screen.0 - 60. - n * GAP) / n).min(42.)
+    }
+    /// The glass part of the dock.
+    pub fn slab(&self) -> (f32, f32) {
+        let (c, n) = (self.cell(), self.tiles().len() as f32 + 2.);
+        (n * c + n * GAP + 1. + 20., c + 17.)
+    }
+    pub fn start_size(&self) -> (f32, f32) {
+        ((self.screen.0 - 60.).min(820.), (self.screen.1 - 150.).min(600.))
+    }
+    pub fn menu_height(&self) -> f32 {
+        12. + self.menu.iter().map(|m| if m.0.is_empty() { 9. } else { 28. }).sum::<f32>()
+    }
+    pub fn widget(&self) -> f32 {
+        (self.screen.1 * 0.152).round().max(132.)
+    }
+
+    fn app_art(&mut self, icon: &str, x: f32, y: f32, size: f32, alpha: f32) -> Option<Art> {
+        let (path, look) = self.apps.icon(icon).or_else(|| self.apps.icon("application-x-executable"))?;
+        Some(Art { path, look, x, y, size, alpha })
+    }
+
+    /// Dark text over bright wallpaper, white over dark.
+    fn ink(&self, r: Rect) -> &'static str {
+        let (w, h) = self.screen;
+        let col = |v: f32, of: f32, n: usize| ((v / of * n as f32) as usize).min(n - 1);
+        let (mut sum, mut n) = (0., 0.);
+        for y in col(r.1, h, 18)..=col(r.1 + r.3, h, 18) {
+            for x in col(r.0, w, 32)..=col(r.0 + r.2, w, 32) {
+                sum += self.light.get(y * 32 + x).copied().unwrap_or(0.);
+                n += 1.;
+            }
+        }
+        if sum / n > 0.5 { "#17181b" } else { "#ffffff" }
+    }
+
+    pub fn scene(&mut self, kind: Kind, size: (f32, f32), ptr: Option<(f32, f32)>) -> Scene<Act> {
+        let mut s = Scene::default();
+        match kind {
+            Kind::Wallpaper => self.wallpaper(&mut s, size),
+            Kind::Clock => clock(&mut s, size),
+            Kind::Calendar => self.calendar(&mut s, size),
+            Kind::Weather => self.weather(&mut s, size),
+            Kind::Bar => self.bar(&mut s, size, ptr),
+            Kind::Dock => self.dock(&mut s, size, ptr),
+            Kind::Island => self.island(&mut s, ptr),
+            Kind::Outside => {}
+            Kind::Start => self.start(&mut s, size, ptr),
+            Kind::Centre => self.centre(&mut s, ptr),
+            Kind::Menu => self.popup(&mut s, ptr),
+        }
+        s
+    }
+
+    fn wallpaper(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
+        let own = std::fs::read_to_string(crate::apps::config().join("fable-os/wallpaper")).map(|t| t.trim().into()).ok();
+        let shipped = || crate::apps::data_dirs().into_iter().map(|d| d.join("wallpapers/FableOS/contents/images/2560x1440.png")).find(|p| p.exists());
+        s.rect(Rect(0., 0., w, h), 0., "#3b3550", 1.);
+        if let Some(p) = own.filter(|p: &std::path::PathBuf| p.exists()).or_else(shipped) {
+            let _ = write!(s.svg, r#"<image href="{}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice"/>"#, crate::draw::escape(&p.to_string_lossy()));
+        }
+    }
+
+    fn calendar(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
+        let now = Now::get();
+        let g = self.widget();
+        let ink = self.ink(Rect(g * 1.16, BAR + g * 0.08, w, h));
+        let m = h * 0.09;
+        s.text(At::Left, m + 3., m + h * 0.085, h * 0.082, 700, if ink == "#ffffff" { "#ffb4ad" } else { "#b3190f" }, 1., &now.format(c"%B").to_uppercase());
+        // shortcut: weeks start on Sunday, read the locale's first weekday when Fable Settings has a language page.
+        let first = (now.weekday - (now.day - 1)).rem_euclid(7);
+        let cw = (w - 2. * m) / 7.;
+        for (i, d) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+            s.text(At::Middle, m + cw * (i as f32 + 0.5), m + h * 0.2, h * 0.078, 600, ink, 0.72, d);
+        }
+        for day in 1..=now.month_days {
+            let at = first + day - 1;
+            let (x, y) = (m + cw * ((at % 7) as f32 + 0.5), m + h * (0.302 + 0.1 * (at / 7) as f32));
+            let today = day == now.day;
+            if today {
+                let _ = write!(s.svg, r##"<circle cx="{x}" cy="{}" r="{}" fill="#ff453a"/>"##, y - h * 0.028, h * 0.056);
+            }
+            s.text(At::Middle, x, y, h * 0.078, 600, if today { "#ffffff" } else { ink }, if !today && matches!(at % 7, 0 | 6) { 0.72 } else { 1. }, &day.to_string());
+        }
+    }
+
+    fn weather(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
+        let g = self.widget();
+        let (ink, m) = (self.ink(Rect(g * 0.08, BAR + g * 1.16, w, h)), h * 0.1);
+        let place = self.weather.place.clone();
+        s.text(At::Left, m, m + h * 0.08, h * 0.085, 600, ink, 1., &self.paint.fit(&place, h * 0.085, 600, w - 2. * m));
+        let Some((t, code, day, hi, lo)) = self.weather.now else {
+            return s.text(At::Left, m, h * 0.55, h * 0.085, 600, ink, 0.8, "Loading…");
+        };
+        let (say, look) = match code {
+            0 => (if day { "Sunny" } else { "Clear" }, if day { "sun" } else { "moon" }),
+            1 | 2 => ("Partly cloudy", "cloud"),
+            3 => ("Cloudy", "cloud"),
+            4..=48 => ("Fog", "fog"),
+            49..=57 => ("Drizzle", "rain"),
+            58..=67 | 80..=82 => ("Rain", "rain"),
+            68..=86 => ("Snow", "snow"),
+            _ => ("Thunderstorm", "storm"),
+        };
+        s.text(At::Left, m, m + h * 0.31, h * 0.25, 400, ink, 1., &format!("{}°", t.round()));
+        s.glyph(look, m, h * 0.49, h * 0.16, ink, 1.);
+        s.text(At::Left, m, h * 0.775, h * 0.082, 600, ink, 1., say);
+        s.text(At::Left, m, h * 0.885, h * 0.082, 600, ink, 1., &format!("H:{}°  L:{}°", hi.round(), lo.round()));
+    }
+
+    fn bar(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
+        s.rect(Rect(0., 0., w, h), 0., "#1d1e23", 0.42);
+        let logo = Rect(8., 2., 28., h - 4.);
+        if contains(ptr, logo) || self.open.contains(&Kind::Menu) && self.menu_at.1 < 60. {
+            s.rect(logo, 6., "#ffffff", 0.25);
+        }
+        s.glyph("trident", 12., 4., 20., "#ffffff", 1.);
+        s.hit(logo, Act::FableMenu);
+        let active = self.wins.iter().find(|w| w.active && !w.minimised);
+        let name = active.map_or("Desktop".into(), |w| self.apps.get(&w.app).map_or(&w.title, |a| &a.name).clone());
+        s.text(At::Left, 46., 18.7, 13., 700, "#ffffff", 1., &self.paint.fit(&name, 13., 700, 220.));
+
+        let now = Now::get();
+        let mut x = w - 14.;
+        let when = format!("{}  {}", now.format(c"%a %-d %b"), now.clock());
+        s.text(At::Right, x, 18.5, 13., 600, "#ffffff", 1., &when);
+        x -= self.paint.width(&when, 13., 600) + 12. + 34.;
+        let pill = Rect(x, 4., 34., 20.);
+        s.rect(pill, 10., "#ffffff", if contains(ptr, pill) || self.open.contains(&Kind::Centre) { 0.44 } else { 0.2 });
+        s.glyph("sliders", x + 10., 7., 14., "#ffffff", 1.);
+        s.hit(pill, Act::Centre);
+        x -= 28.;
+        s.glyph("search", x, 6., 16., "#ffffff", if self.open.contains(&Kind::Start) { 1. } else { 0.9 });
+        s.hit(Rect(x - 5., 0., 26., h), Act::Start);
+        x -= 27.;
+        s.glyph("wifi", x, 5.5, 17., "#ffffff", if self.sys.wifi { 1. } else { 0.4 });
+        s.hit(Rect(x - 4., 0., 26., h), Act::Centre);
+        if let Some((p, charging)) = self.power {
+            let text = format!("{p}%");
+            x -= 36.;
+            let _ = write!(s.svg, r##"<rect x="{x}.5" y="8.500" width="23" height="11" rx="3.500" fill="none" stroke="#fff" stroke-opacity=".6"/>"##, x = x.floor());
+            s.rect(Rect(x.floor() + 24.5, 12., 1.8, 4.), 0.9, "#ffffff", 0.6);
+            let fill = if charging { "#32d74b" } else if p <= 20 { "#ff453a" } else { "#ffffff" };
+            s.rect(Rect(x.floor() + 2., 10., 20. * p as f32 / 100., 8.), 2., fill, 1.);
+            s.text(At::Right, x - 6., 18.3, 12., 600, "#ffffff", 1., &text);
+        }
+    }
+
+    fn dock(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
+        let h = h - DOCK_GAP;
+        let cell = self.cell();
+        let mut x = DOCK_SIDE + 10.;
+        let mut label = None;
+        let mut put = |ui: &mut Self, s: &mut Scene<Act>, x: f32, icon: &str, name: &str, open: bool, act: Act| {
+            let near = ptr.map_or(0., |p| (1. - (p.0 - x - cell / 2.).abs() / (cell * 1.9)).max(0.));
+            let size = cell * (1. + 0.3 * near * near * ui.near);
+            s.art.extend(ui.app_art(icon, x + (cell - size) / 2., h - 10. - size, size, 1.));
+            if open {
+                s.rect(Rect(x + cell / 2. - 2., h - 7.5, 4., 4.), 2., "#ffffff", 1.);
+            }
+            let r = Rect(x - GAP / 2., DOCK_TOP - 14., cell + GAP, h + DOCK_GAP - DOCK_TOP + 14.);
+            if contains(ptr, r) {
+                label = Some((x + cell / 2., h - 10. - size, name.to_owned()));
+            }
+            s.hit(r, act);
+        };
+        put(self, s, x, "fable-apps", "Applications", false, Act::Start);
+        x += cell + GAP;
+        for t in self.tiles() {
+            let icon = self.apps.get(&t.id).map_or(t.id.clone(), |a| a.icon.clone());
+            put(self, s, x, &icon, &t.name, t.open, Act::Task(t.id));
+            x += cell + GAP;
+        }
+        s.rect(Rect(x, h - 13. - cell * 0.8, 1., cell * 0.8), 0., "#ffffff", 0.44);
+        x += 1. + GAP;
+        put(self, s, x, "user-trash", "Trash", false, Act::Run("xdg-open trash:/"));
+        if let Some((cx, top, name)) = label.filter(|_| self.near > 0.5) {
+            let name = self.paint.fit(&name, 12., 600, 260.);
+            let tw = self.paint.width(&name, 12., 600) + 20.;
+            let left = (cx - tw / 2.).clamp(2., (w - tw - 2.).max(2.));
+            s.rect(Rect(left, top - 30., tw, 23.), 8., "#1c1d22", 0.86);
+            s.text(At::Middle, left + tw / 2., top - 14.3, 12., 600, "#ffffff", 1., &name);
+        }
+    }
+
+    /// The size the island is heading for.
+    pub fn island_goal(&self) -> (f32, f32) {
+        match &self.flash {
+            Some((Flash::Note(_), _)) => (360., 66.),
+            Some(_) => (236., 34.),
+            None if self.big && self.media.is_some() => (350., 140.),
+            None if self.big => (290., 92.),
+            None if self.media.as_ref().is_some_and(|m| m.playing) => (232., 22.),
+            None => (104., 22.),
+        }
+    }
+    pub fn island_rect(&self) -> Rect {
+        Rect((ISLAND.0 - self.size.0) / 2., 3., self.size.0, self.size.1)
+    }
+
+    fn island(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
+        let r = self.island_rect();
+        let goal = self.island_goal();
+        let Rect(_, y, w, h) = r;
+        s.rect(r, (h / 2.).min(30.), "#000000", 1.);
+        // Words appear once the shape has nearly arrived.
+        let far = ((goal.0 - w).abs() / 60.).max((goal.1 - h).abs() / 24.);
+        let a = (1. - far).clamp(0., 1.);
+        let x = (ISLAND.0 - goal.0) / 2.;
+        s.hit(r, Act::Island);
+        if a <= 0. {
+            return;
+        }
+        match self.flash.clone() {
+            Some((Flash::Note(n), _)) => {
+                if let Some(mut art) = self.apps.icon(&n.icon).map(|(path, look)| Art { path, look, x: x + 14., y: y + 13., size: 40., alpha: a }) {
+                    if n.icon.starts_with('/') {
+                        art.look = Look::Cover;
+                    }
+                    s.art.push(art);
+                } else {
+                    s.glyph("bell", x + 21., y + 20., 26., GOLD, a);
+                }
+                let title = if n.title.is_empty() { &n.app } else { &n.title };
+                s.text(At::Left, x + 66., y + 29., 13.5, 700, "#ffffff", a, &self.paint.fit(title, 13.5, 700, 272.));
+                let body = if n.body.is_empty() { &n.app } else { &n.body };
+                s.text(At::Left, x + 66., y + 47., 12.5, 400, "#d0d0d6", a, &self.paint.fit(body, 12.5, 400, 272.));
+                s.hits = vec![(r, Act::NoteClicked)];
+            }
+            Some((Flash::Power(p, charging), _)) => {
+                let (color, say) = if charging { ("#32d74b", "Charging") } else if p <= 20 { ("#ff453a", "Low battery") } else { ("#ffffff", "On battery") };
+                s.glyph("bolt", x + 14., y + 8.5, 17., color, a);
+                s.text(At::Left, x + 40., y + 21.7, 13., 600, "#ffffff", a, say);
+                s.text(At::Right, x + goal.0 - 16., y + 21.7, 13., 700, color, a, &format!("{p}%"));
+            }
+            Some((Flash::Mode(m), _)) => {
+                let (icon, color) = [("leaf", "#32d74b"), ("scales", "#4aa3ff"), ("bolt", GOLD)][m as usize];
+                s.glyph(icon, x + 15., y + 8.5, 17., color, a);
+                s.text(At::Left, x + 42., y + 21.7, 13., 600, "#ffffff", a, m.name());
+                s.text(At::Right, x + goal.0 - 16., y + 21.7, 12., 600, color, a, "On");
+            }
+            Some((f, _)) => {
+                let sound = matches!(f, Flash::Volume);
+                let (icon, v) = if !sound { ("sun", self.sys.bright.unwrap_or(0.)) } else if self.sys.muted { ("mute", 0.) } else { ("speaker", self.sys.volume) };
+                s.glyph(icon, x + 14., y + 8., 18., "#ffffff", a);
+                s.rect(Rect(x + 44., y + 14.5, 146., 5.), 2.5, "#ffffff", 0.25 * a);
+                s.rect(Rect(x + 44., y + 14.5, 146. * v.clamp(0., 1.), 5.), 2.5, "#ffffff", a);
+                s.text(At::Right, x + goal.0 - 13., y + 21., 11., 600, "#ffffff", a, &format!("{}", (v * 100.).round()));
+            }
+            None => {
+                let media = self.media.clone().filter(|m| m.playing || self.big);
+                match media {
+                    Some(m) if self.big => self.island_player(s, &m, x, y, goal, a, ptr),
+                    Some(m) => {
+                        match m.cover {
+                            Some(path) => s.art.push(Art { path, look: Look::Cover, x: x + 5., y: y + 3., size: 16., alpha: a }),
+                            None => s.glyph("play", x + 7., y + 5., 12., GOLD, a),
+                        }
+                        s.text(At::Left, x + 28., y + 15.2, 11.5, 600, "#ffffff", a, &self.paint.fit(&m.title, 11.5, 600, goal.0 - 62.));
+                        self.beat(s, x + goal.0 - 26., y + 11., a);
+                    }
+                    None if self.big => {
+                        let now = Now::get();
+                        s.text(At::Left, x + 24., y + 45., 32., 700, "#ffffff", a, &now.clock());
+                        s.text(At::Left, x + 25., y + 68., 13., 500, "#d0d0d6", a, &now.format(c"%A, %-d %B"));
+                        if let Some((p, charging)) = self.power {
+                            s.text(At::Right, x + goal.0 - 24., y + 45., 20., 700, if charging { "#32d74b" } else { "#ffffff" }, a, &format!("{p}%"));
+                            s.text(At::Right, x + goal.0 - 24., y + 68., 12., 500, "#d0d0d6", a, if charging { "Charging" } else { "Battery" });
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Moving bars while music plays.
+    fn beat(&self, s: &mut Scene<Act>, x: f32, mid: f32, a: f32) {
+        let t = self.started.elapsed().as_secs_f32();
+        for i in 0..4 {
+            let h = 4. + 8. * (t * (5.1 + i as f32 * 1.7) + i as f32 * 2.1).sin().abs();
+            s.rect(Rect(x + i as f32 * 4.5, mid - h / 2., 2.5, h), 1.25, GOLD, a);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn island_player(&mut self, s: &mut Scene<Act>, m: &Media, x: f32, y: f32, goal: (f32, f32), a: f32, ptr: Option<(f32, f32)>) {
+        match &m.cover {
+            Some(path) => s.art.push(Art { path: path.clone(), look: Look::Cover, x: x + 18., y: y + 18., size: 56., alpha: a }),
+            None => {
+                s.rect(Rect(x + 18., y + 18., 56., 56.), 12., "#2c2c30", a);
+                s.glyph("play", x + 35., y + 34., 24., GOLD, a);
+            }
+        }
+        s.text(At::Left, x + 88., y + 42., 14.5, 700, "#ffffff", a, &self.paint.fit(&m.title, 14.5, 700, 208.));
+        s.text(At::Left, x + 88., y + 61., 12.5, 400, "#b8b8be", a, &self.paint.fit(&m.artist, 12.5, 400, 208.));
+        if m.playing {
+            self.beat(s, x + goal.0 - 42., y + 45., a);
+        }
+        for (i, (icon, act)) in [("previous", "Previous"), (if m.playing { "pause" } else { "play" }, if m.playing { "Pause" } else { "Play" }), ("next", "Next")].into_iter().enumerate() {
+            let c = x + goal.0 / 2. + (i as f32 - 1.) * 66.;
+            let r = Rect(c - 24., y + 86., 48., 42.);
+            if contains(ptr, r) {
+                s.rect(Rect(c - 21., y + 86., 42., 42.), 21., "#ffffff", 0.16 * a);
+            }
+            s.glyph(icon, c - 13., y + 94., 26., "#ffffff", a);
+            s.hits.insert(0, (r, Act::Player(act)));
+        }
+    }
+
+    pub fn columns(&self) -> usize {
+        ((self.start_size().0 - 48.) / 110.) as usize
+    }
+    pub fn rows(&self) -> usize {
+        ((self.start_size().1 - 102. - 60.) / 108.) as usize
+    }
+    /// The apps in the grid the keyboard is moving through.
+    pub fn shown(&self) -> Vec<&App> {
+        if self.all || !self.query.is_empty() { self.apps.search(&self.query) } else { self.apps.start.iter().filter_map(|id| self.apps.get(id)).take(self.columns() * 2).collect() }
+    }
+
+    fn start(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
+        s.rect(Rect(0., 0., w, h), 34., "#17181d", 0.3);
+        let field = Rect(w / 2. - 160., 22., 320., 36.);
+        s.rect(field, 18., "#ffffff", 0.2);
+        s.glyph("search", field.0 + 12., 32., 16., "#ffffff", 0.9);
+        if self.query.is_empty() {
+            s.text(At::Left, field.0 + 38., 45.3, 15., 400, "#ffffff", 0.75, "Search apps");
+        } else {
+            let q = self.query.clone();
+            let q = self.paint.fit(&q, 15., 400, 262.);
+            s.text(At::Left, field.0 + 38., 45.3, 15., 400, "#ffffff", 1., &q);
+            let end = self.paint.width(&q, 15., 400);
+            s.rect(Rect(field.0 + 39.5 + end, 31., 1.5, 18.), 0.7, GOLD, 1.);
+        }
+        let cols = self.columns();
+        let gw = cols as f32 * 110.;
+        let left = (w - gw) / 2.;
+        let home = !self.all && self.query.is_empty();
+        s.text(At::Left, left + 12., 88., 14., 700, "#ffffff", 1., if !self.query.is_empty() { "Results" } else if self.all { "All apps" } else { "Pinned" });
+        if self.query.is_empty() {
+            let r = Rect(left + gw - 12. - 84., 70., 84., 26.);
+            s.rect(r, 13., "#ffffff", if contains(ptr, r) { 0.28 } else { 0.17 });
+            s.text(At::Middle, r.0 + 42., 87.3, 12., 600, "#ffffff", 1., if self.all { "‹  Back" } else { "All apps  ›" });
+            s.hit(r, Act::AllApps(!self.all));
+        }
+        let apps: Vec<App> = self.shown().into_iter().cloned().collect();
+        let rows = if home { 2 } else { self.rows() };
+        self.scroll = self.scroll.min(apps.len().div_ceil(cols).saturating_sub(rows));
+        if apps.is_empty() {
+            let q = format!("No apps match “{}”", self.query);
+            let q = if home { "Right-click an app in All apps to pin it here".into() } else { self.paint.fit(&q, 14., 500, gw - 40.) };
+            s.text(At::Middle, w / 2., 200., 14., 500, "#ffffff", 0.9, &q);
+        }
+        for (i, app) in apps.iter().enumerate().skip(self.scroll * cols).take(rows * cols) {
+            let at = i - self.scroll * cols;
+            let (x, y) = (left + (at % cols) as f32 * 110., 102. + (at / cols) as f32 * 108.);
+            let r = Rect(x + 4., y + 4., 102., 100.);
+            let glow = if self.sel == Some(i) { 0.26 } else if contains(ptr, r) { 0.16 } else { 0. };
+            if glow > 0. {
+                s.rect(r, 18., "#ffffff", glow);
+            }
+            s.art.extend(self.app_art(&app.icon, x + 26., y + 12., 58., 1.));
+            s.text(At::Middle, x + 55., y + 91., 12., 500, "#ffffff", 1., &self.paint.fit(&app.name, 12., 500, 92.));
+            s.hit(r, Act::Launch(app.id.clone()));
+        }
+        let foot = h - 56.;
+        if home {
+            s.text(At::Left, left + 12., 342., 14., 700, "#ffffff", 1., "Recent");
+            let recent: Vec<App> = self.apps.recent.iter().filter_map(|id| self.apps.get(id)).cloned().collect();
+            if recent.is_empty() {
+                s.text(At::Left, left + 14., 372., 12., 400, "#ffffff", 0.85, "Apps you open show up here");
+            }
+            let cw = gw / 3.;
+            for (i, app) in recent.iter().enumerate() {
+                let (x, y) = (left + (i % 3) as f32 * cw, 354. + (i / 3) as f32 * 46.);
+                if y + 46. > foot {
+                    break;
+                }
+                let r = Rect(x + 3., y + 3., cw - 6., 40.);
+                if contains(ptr, r) {
+                    s.rect(r, 12., "#ffffff", 0.18);
+                }
+                s.art.extend(self.app_art(&app.icon, x + 14., y + 9., 28., 1.));
+                s.text(At::Left, x + 52., y + 27.3, 12., 400, "#ffffff", 1., &self.paint.fit(&app.name, 12., 400, cw - 66.));
+                s.hit(r, Act::Launch(app.id.clone()));
+            }
+        }
+        s.rect(Rect(left + 12., foot, gw - 24., 1.), 0., "#ffffff", 0.19);
+        s.rect(Rect(left + 12., foot + 12., 32., 32.), 16., "#ffffff", 0.22);
+        s.glyph("person", left + 18., foot + 18., 20., "#ffffff", 1.);
+        let user = std::env::var("USER").unwrap_or_default();
+        s.text(At::Left, left + 54., foot + 32.5, 13., 600, "#ffffff", 1., &user);
+        for (i, (icon, name, act)) in
+            [("lock", "Lock", Act::Run(LOCK)), ("moon", "Sleep", Act::Run(SLEEP)), ("restart", "Restart", Act::Power("reboot")), ("power", "Shut down", Act::Power("poweroff"))].into_iter().enumerate()
+        {
+            let r = Rect(left + gw - 12. - 152. + i as f32 * 38., foot + 11., 34., 34.);
+            let hover = contains(ptr, r);
+            let sure = matches!(act, Act::Power(p) if self.sure == Some(p));
+            if hover || sure {
+                s.rect(r, 17., if sure { "#ff453a" } else { "#ffffff" }, if sure { 0.9 } else { 0.28 });
+                s.text(At::Right, left + gw - 176., foot + 32.5, 12., 600, "#ffffff", 1., &if sure { format!("Click again to {}", name.to_lowercase()) } else { name.into() });
+            }
+            s.glyph(icon, r.0 + 8., r.1 + 8., 18., "#ffffff", 1.);
+            s.hit(r, act);
+        }
+    }
+
+    /// No panel behind it: every control is its own piece of clear glass.
+    fn centre(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
+        let sys = self.sys.clone();
+        // Starts a control and returns the colour for what is on it.
+        let tile = |ui: &Self, s: &mut Scene<Act>, r: Rect, act: Act| {
+            let at = Rect(ui.screen.0 - CENTRE.0 - 10. + r.0, BAR + 8. + r.1, r.2, r.3);
+            // The brightness of a window is not known, only that of the wallpaper: white with a dark edge reads on both.
+            let over_window = ui.wins.iter().any(|w| !w.minimised && w.at.meets(at));
+            let ink = if over_window { "#ffffff" } else { ui.ink(at) };
+            s.halo = None;
+            if act != Act::Nothing && contains(ptr, r) {
+                s.rect(r, PANE.min(r.3 / 2.), "#ffffff", 0.16);
+            }
+            s.panes.push(r);
+            s.hit(r, act);
+            s.halo = Some((if ink == "#ffffff" { "#000000" } else { "#ffffff" }, if over_window { 0.6 } else { 0.28 }));
+            ink
+        };
+        // A filled bubble when on; its symbol needs no edge.
+        let bubble = |s: &mut Scene<Act>, x: f32, y: f32, size: f32, on: Option<&str>, icon: &str, ink: &str| {
+            let halo = s.halo;
+            s.rect(Rect(x, y, size, size), size / 2., if on.is_some() { "#ffffff" } else { ink }, if on.is_some() { 1. } else { 0.16 });
+            if on.is_some() {
+                s.halo = None;
+            }
+            s.glyph(icon, x + size * 0.22, y + size * 0.22, size * 0.56, on.unwrap_or(ink), 1.);
+            s.halo = halo;
+        };
+        let words = |ui: &mut Self, s: &mut Scene<Act>, r: Rect, on: bool, icon: &str, title: &str, detail: &str, act: Act| {
+            let ink = tile(ui, s, r, act);
+            let my = r.1 + r.3 / 2.;
+            bubble(s, r.0 + 11., my - 17., 34., on.then_some("#0a6be0"), icon, ink);
+            let room = r.2 - 63.;
+            s.text(At::Left, r.0 + 53., my - 2.5, 12., 700, ink, 1., &ui.paint.fit(title, 12., 700, room));
+            s.text(At::Left, r.0 + 53., my + 12., 11., 500, ink, 1., &ui.paint.fit(detail, 11., 500, room));
+        };
+        let net = if !sys.wifi { "Off" } else if sys.ssid.is_empty() { "Not connected" } else { &sys.ssid };
+        words(self, s, Rect(14., 14., 136., 62.), sys.wifi, "wifi", "Wi-Fi", net, Act::Wifi);
+        let blue = if !sys.bluetooth { "Off" } else if sys.device.is_empty() { "On" } else { &sys.device };
+        words(self, s, Rect(14., 84., 136., 62.), sys.bluetooth, "bluetooth", "Bluetooth", blue, Act::Bluetooth);
+
+        let r = Rect(158., 14., 136., 132.);
+        let ink = tile(self, s, r, Act::Nothing);
+        let m = self.media.clone();
+        match m.as_ref().and_then(|m| m.cover.clone()) {
+            Some(path) => s.art.push(Art { path, look: Look::Cover, x: r.0 + 14., y: r.1 + 13., size: 36., alpha: 1. }),
+            None => s.glyph("note", r.0 + 14., r.1 + 16., 26., ink, 0.8),
+        }
+        let title = m.as_ref().map_or("Not playing", |m| &m.title);
+        s.text(At::Left, r.0 + 14., r.1 + 66., 12., 700, ink, 1., &self.paint.fit(title, 12., 700, 108.));
+        if let Some(m) = &m {
+            s.text(At::Left, r.0 + 14., r.1 + 81., 11., 500, ink, 1., &self.paint.fit(&m.artist, 11., 500, 108.));
+        }
+        let playing = m.as_ref().is_some_and(|m| m.playing);
+        for (i, (icon, act)) in [("previous", "Previous"), (if playing { "pause" } else { "play" }, if playing { "Pause" } else { "Play" }), ("next", "Next")].into_iter().enumerate() {
+            let c = r.0 + 68. + (i as f32 - 1.) * 38.;
+            s.glyph(icon, c - 11., r.1 + 97., 22., ink, if m.is_some() { 1. } else { 0.45 });
+            s.hits.insert(0, (Rect(c - 18., r.1 + 90., 36., 36.), if m.is_some() { Act::Player(act) } else { Act::Nothing }));
+        }
+
+        words(self, s, Rect(14., 154., 136., 56.), self.quiet, "moon", "Focus", if self.quiet { "On" } else { "Off" }, Act::Focus);
+        for (x, icon, act) in [(158., "camera", Act::Screenshot), (230., "lock", Act::Run(LOCK))] {
+            let ink = tile(self, s, Rect(x, 154., 64., 56.), act);
+            s.glyph(icon, x + 21., 171., 22., ink, 1.);
+        }
+        for (i, (mode, icon)) in Mode::ALL.into_iter().zip(["leaf", "scales", "bolt"]).enumerate() {
+            let x = 14. + i as f32 * 96.;
+            let ink = tile(self, s, Rect(x, 218., 88., 60.), Act::Mode(mode));
+            let color = ["#1f9d3a", "#0a6be0", "#c98a00"][i];
+            bubble(s, x + 30., 225., 28., (sys.mode == mode).then_some(color), icon, ink);
+            s.text(At::Middle, x + 44., 270., 11., 700, ink, 1., mode.name());
+        }
+        for (name, icon, v, act) in [("Display", "sun", sys.bright.unwrap_or(0.), Act::Bright), ("Sound", if sys.muted { "mute" } else { "speaker" }, if sys.muted { 0. } else { sys.volume }, Act::Volume)] {
+            let t = slider(&act);
+            let r = Rect(14., t.1, 280., t.3);
+            let ink = tile(self, s, r, Act::Nothing);
+            s.text(At::Left, r.0 + 16., t.1 + 15., 11., 700, ink, 1., name);
+            s.glyph(icon, r.0 + 13., t.1 + 20., 17., ink, 1.);
+            s.rect(Rect(t.0, t.1 + 27., t.2, 4.), 2., ink, 0.35);
+            s.rect(Rect(t.0, t.1 + 27., t.2 * v.clamp(0., 1.), 4.), 2., ink, 1.);
+            let _ = write!(s.svg, r##"<circle cx="{}" cy="{}" r="7" fill="#fff" stroke="#000" stroke-opacity=".18"/>"##, t.0 + t.2 * v.clamp(0., 1.), t.1 + 29.);
+            if act == Act::Volume {
+                s.hits.insert(0, (Rect(r.0 + 6., t.1 + 14., 30., 28.), Act::Mute));
+            }
+            s.hits.insert(0, (Rect(t.0 - 8., t.1 + 14., t.2 + 16., 28.), act));
+        }
+    }
+
+    fn popup(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
+        s.rect(Rect(0., 0., MENU_WIDTH, self.menu_height()), 14., "#17181d", 0.38);
+        let mut y = 6.;
+        for (label, act) in self.menu.clone() {
+            if label.is_empty() {
+                s.rect(Rect(14., y + 4., MENU_WIDTH - 28., 1.), 0., "#ffffff", 0.2);
+                y += 9.;
+                continue;
+            }
+            let r = Rect(6., y, MENU_WIDTH - 12., 28.);
+            let sure = matches!(act, Act::Power(p) if self.sure == Some(p));
+            if sure || contains(ptr, r) {
+                s.rect(r, 9., if sure { "#ff453a" } else { "#0a84ff" }, 0.9);
+            }
+            s.text(At::Left, 18., y + 18.7, 13., 500, "#ffffff", 1., &if sure { "Click again to confirm".into() } else { self.paint.fit(&label, 13., 500, MENU_WIDTH - 36.) });
+            s.hit(r, act);
+            y += 28.;
+        }
+    }
+}
+
+pub const LOCK: &str = "pidof swaylock || exec swaylock -f -c 1d1e23";
+pub const SLEEP: &str = "exec systemctl suspend";
+
+/// The draggable part of a slider in the control centre.
+pub fn slider(act: &Act) -> Rect {
+    Rect(56., if *act == Act::Bright { 286. } else { 338. }, 218., 44.)
+}
+
+fn clock(s: &mut Scene<Act>, (w, h): (f32, f32)) {
+    let now = Now::get();
+    let (c, d) = ((w / 2., h / 2.), w.min(h) - 22.);
+    let r = d / 2.;
+    let _ = write!(s.svg, r##"<circle cx="{}" cy="{}" r="{r}" fill="#f2f2f4"/>"##, c.0, c.1);
+    let line = |s: &mut Scene<Act>, deg: f32, from: f32, to: f32, width: f32, color: &str| {
+        let (sin, cos) = deg.to_radians().sin_cos();
+        let _ = write!(
+            s.svg,
+            r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{color}" stroke-width="{width}" stroke-linecap="round"/>"#,
+            c.0 + sin * from,
+            c.1 - cos * from,
+            c.0 + sin * to,
+            c.1 - cos * to
+        );
+    };
+    for i in 0..60 {
+        let big = i % 5 == 0;
+        line(s, i as f32 * 6., r - 3., r - 3. - d * if big { 0.03 } else { 0.015 }, if big { 1.6 } else { 0.8 }, if big { "#3a3a3e" } else { "#9a9aa0" });
+    }
+    for n in 1..=12 {
+        let (sin, cos) = (n as f32 * 30.).to_radians().sin_cos();
+        s.text(At::Middle, c.0 + sin * d * 0.375, c.1 - cos * d * 0.375 + d * 0.042, d * 0.115, 600, "#1c1c1e", 1., &n.to_string());
+    }
+    line(s, (now.hour % 12) as f32 * 30. + now.minute as f32 / 2., 0., d * 0.24, d * 0.045, "#111113");
+    line(s, now.minute as f32 * 6., 0., d * 0.375, d * 0.032, "#111113");
+    let _ = write!(s.svg, r##"<circle cx="{}" cy="{}" r="{}" fill="#ff9f0a"/>"##, c.0, c.1, d * 0.03);
+}
+

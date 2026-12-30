@@ -1,6 +1,6 @@
 # Fable Store
 
-One place to find, install, update and remove apps on Arch-based systems: the Arch repositories (and CachyOS or any other repository in `pacman.conf`), Flathub, and the AUR. Written in Rust.
+One place to find, install, update and remove apps on Arch-based systems: the Arch repositories (and any other repository in `pacman.conf`), Flathub, and the AUR. Written in Rust.
 
 - **One search.** An app that exists in several places is one result with a button for each source. The catalogue is kept on your computer, so what you type is never sent anywhere.
 - **AUR with a review.** You see the build files (or what changed since last time) and warnings about new packages, changed maintainers, few votes and look-alike names. What you reviewed is exactly what gets built.

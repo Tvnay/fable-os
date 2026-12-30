@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <!-- The person at the computer may change its power mode without a password, as with power-profiles-daemon. -->
+  <action id="org.fableos.power">
+    <description>Change the power mode</description>
+    <message>Changing the power mode needs your password</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/fable-os/fable-power</annotate>
+  </action>
+</policyconfig>

@@ -1,46 +1,84 @@
-# Builds the four Fable OS packages from this checkout: cd packages && makepkg -s
+# Builds the Fable OS packages from this checkout: cd packages && makepkg -s
+# FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-desktop fable-lens fable-store fable-os)
-pkgver=0.1.0
-pkgrel=3
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-os)
+pkgver=0.2.0
+pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
-makedepends=(rust breeze-icons pacman)
+makedepends=(rust git clang breeze-icons pacman seatd libinput libdisplay-info mesa libxkbcommon pixman)
 options=(!debug !lto)
 _src=$startdir/..
 
-build() {
-    cd "$_src/store"
-    # makepkg.conf may ask for this computer's own processor; the package has to run on any.
-    unset RUSTFLAGS
+# makepkg.conf may ask for this computer's own processor; the packages have to run on any.
+_generic() {
+    unset RUSTFLAGS CFLAGS CXXFLAGS
     export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$srcdir/target}
-    cargo build --release --locked
+}
+
+build() {
+    _generic
+    (cd "$_src/store" && cargo build --release --locked)
+    (cd "$_src/files" && cargo build --release --locked)
+    (cd "$_src/shell" && cargo build --release --locked)
+    (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
 
 check() {
-    cd "$_src/store"
-    unset RUSTFLAGS
-    export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$srcdir/target}
-    cargo test --release --locked
+    _generic
+    (cd "$_src/store" && cargo test --release --locked)
+    (cd "$_src/files" && cargo test --release --locked)
+    (cd "$_src/shell" && cargo test --release --locked)
+}
+
+package_fable-art() {
+    pkgdesc='Icons, wallpaper and colours of Fable OS'
+    arch=(any)
+    license=(MIT)
+    depends=(hicolor-icon-theme breeze-icons)
+    cd "$_src/desktop"
+    local s=$pkgdir/usr/share
+    mkdir -p "$s"/{wallpapers,icons,color-schemes}
+    cp -r wallpaper/FableOS "$s/wallpapers/"
+    cp -r icons/FableOS "$s/icons/"
+    icons/link-breeze.sh "$s/icons/FableOS/breeze"
+    install -m644 color-schemes/FableOS.colors "$s/color-schemes/"
+    install -Dm644 LICENSE "$s/licenses/$pkgname/LICENSE"
+}
+
+package_fable-session() {
+    pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu and control centre in Rust'
+    license=(GPL-3.0-only)
+    depends=("fable-art=$pkgver" "fable-files=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
+        networkmanager bluez-utils wireplumber power-profiles-daemon curl xdg-utils xdg-user-dirs
+        polkit polkit-kde-agent swaylock swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
+    optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'systemsettings: settings' 'plasma-systemmonitor: task manager')
+    local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
+    install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/cosmic-comp" "$f/fable-wm"
+    install -m755 "$t/fable-power" "$f/"
+    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$_src/session/fable-session"
+    mkdir -p "$d/xdg"
+    cp -r "$_src/wm/defaults/cosmic" "$d/"
+    { cat "$_src/desktop/color-schemes/FableOS.colors"; printf '\n[Icons]\nTheme=FableOS\n'; } > "$d/xdg/kdeglobals"
+    printf '[Default Applications]\ninode/directory=fable-files.desktop\n' > "$d/xdg/mimeapps.list"
+    install -Dm644 "$_src/session/fable.desktop" "$pkgdir/usr/share/wayland-sessions/fable.desktop"
+    install -Dm644 "$_src/session/fable-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/fable-portals.conf"
+    install -Dm644 "$startdir/org.fableos.power.policy" "$pkgdir/usr/share/polkit-1/actions/org.fableos.power.policy"
 }
 
 package_fable-desktop() {
     pkgdesc='Liquid glass desktop for KDE Plasma: bar, dock, Start menu, control centre, widgets and icons'
     arch=(any)
     license=(MIT)
-    depends=(plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil kwin breeze-icons bluez-qt kcmutils kcoreaddons kirigami kitemmodels libplasma kconfig dbus fontconfig adwaita-fonts)
+    depends=("fable-art=$pkgver" plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil kwin breeze-icons bluez-qt kcmutils kcoreaddons kirigami kitemmodels libplasma kconfig dbus fontconfig adwaita-fonts)
     optdepends=('fable-lens: bend the windows behind the glass, not only the wallpaper')
     cd "$_src/desktop"
     local s=$pkgdir/usr/share f=$pkgdir/usr/share/fable-os
-    mkdir -p "$s"/{plasma/plasmoids,plasma/desktoptheme,wallpapers,icons,color-schemes} "$f"
+    mkdir -p "$s"/{plasma/plasmoids,plasma/desktoptheme} "$f"
     cp -r common "$s/plasma/fableos"
     cp -r plasmoids/. "$s/plasma/plasmoids/"
     cp -r theme/FableOS "$s/plasma/desktoptheme/"
-    cp -r wallpaper/FableOS "$s/wallpapers/"
-    cp -r icons/FableOS "$s/icons/"
-    icons/link-breeze.sh "$s/icons/FableOS/breeze"
-    install -m644 color-schemes/FableOS.colors "$s/color-schemes/"
     install -m755 install.sh uninstall.sh "$f/"
     install -m644 layout.js "$f/"
     install -Dm755 "$startdir/fable-desktop" "$pkgdir/usr/bin/fable-desktop"
@@ -70,11 +108,20 @@ package_fable-store() {
     install -Dm644 "$_src/store/ui/store.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-store.svg"
 }
 
+package_fable-files() {
+    pkgdesc='Two-pane file manager of Fable OS'
+    license=(GPL-3.0-only)
+    depends=("fable-art=$pkgver" glib2 shared-mime-info libarchive udisks2 util-linux wl-clipboard konsole fontconfig libgcc glibc)
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-files" "$pkgdir/usr/bin/fable-files"
+    install -Dm644 "$_src/files/fable-files.desktop" "$pkgdir/usr/share/applications/fable-files.desktop"
+    install -Dm644 "$_src/files/ui/files.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-files.svg"
+}
+
 package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" brave-bin fish fastfetch dolphin konsole systemsettings base-devel)
+    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" brave-bin fish fastfetch konsole systemsettings base-devel)
     backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc etc/xdg/konsolerc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
     install -Dm644 "$_src/desktop/terminal/config.jsonc" "$pkgdir/etc/xdg/fastfetch/config.jsonc"

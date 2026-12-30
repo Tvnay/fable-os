@@ -1,0 +1,1155 @@
+//! The shell of Fable OS. The window manager starts it, and leaving it (log out) ends the session.
+mod apps;
+mod draw;
+mod panels;
+mod sys;
+
+use apps::{Apps, run};
+use cosmic_protocols::{
+    corner_radius::v1::client::{cosmic_corner_radius_layer_v1::CosmicCornerRadiusLayerV1, cosmic_corner_radius_manager_v1::CosmicCornerRadiusManagerV1},
+    toplevel_info::v1::client::{
+        zcosmic_toplevel_handle_v1::{self as top, ZcosmicToplevelHandleV1},
+        zcosmic_toplevel_info_v1::ZcosmicToplevelInfoV1,
+    },
+    toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
+};
+use draw::{Painter, Rect};
+use panels::{Act, BAR, CENTRE, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, Win, slider};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
+    delegate_dispatch2, delegate_registry,
+    dispatch2::Dispatch2,
+    foreign_toplevel_list::{ForeignToplevelList, ForeignToplevelListHandler},
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::{
+            EventLoop, LoopHandle,
+            channel::{Event, channel},
+            timer::{TimeoutAction, Timer},
+        },
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, Proxy, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface::WlSurface},
+        },
+        protocols::ext::{
+            background_effect::v1::client::{ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1, ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1},
+            foreign_toplevel_list::v1::client::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1,
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
+        pointer::{CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure, SurfaceKind},
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use std::{
+    env, fs,
+    os::unix::net::UnixDatagram,
+    path::PathBuf,
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
+use sys::{Do, Media, Msg, Note, Now, Status, Weather};
+
+struct Panel {
+    kind: Kind,
+    output: wl_output::WlOutput,
+    layer: LayerSurface,
+    glass: Option<ExtBackgroundEffectSurfaceV1>,
+    corners: Option<CosmicCornerRadiusLayerV1>,
+    size: (u32, u32),
+    scale: i32,
+    ready: bool,
+    dirty: bool,
+    /// A frame is on its way to the screen; draw again when it got there.
+    waiting: Option<Instant>,
+    ptr: Option<(f32, f32)>,
+    hits: Vec<(Rect, Act)>,
+}
+
+/// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
+const SLOW: Duration = Duration::from_millis(100);
+
+struct Top {
+    key: u32,
+    ext: ExtForeignToplevelHandleV1,
+    cosmic: Option<ZcosmicToplevelHandleV1>,
+}
+
+struct Shell {
+    registry: RegistryState,
+    seats: SeatState,
+    outputs: OutputState,
+    compositor: CompositorState,
+    layers: LayerShell,
+    shm: Shm,
+    pool: SlotPool,
+    glass: Option<ExtBackgroundEffectManagerV1>,
+    corners: Option<CosmicCornerRadiusManagerV1>,
+    toplevels: ForeignToplevelList,
+    info: Option<ZcosmicToplevelInfoV1>,
+    manager: Option<ZcosmicToplevelManagerV1>,
+    qh: QueueHandle<Shell>,
+    handle: LoopHandle<'static, Shell>,
+    to: Sender<Do>,
+    ui: Ui,
+    panels: Vec<Panel>,
+    tops: Vec<Top>,
+    count: u64,
+    main: Option<wl_output::WlOutput>,
+    seat: Option<wl_seat::WlSeat>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<ThemedPointer>,
+    drag: Option<Act>,
+    scrolled: f64,
+    /// 0 when the dock is up, 1 when it is out of the way.
+    hidden: f32,
+    stepped: Instant,
+    minute: u32,
+    beating: bool,
+    exit: bool,
+}
+
+/// For objects whose events do not matter here.
+struct Quiet;
+impl<I: Proxy> Dispatch2<I, Shell> for Quiet {
+    fn event(&self, _: &mut Shell, _: &I, _: I::Event, _: &Connection, _: &QueueHandle<Shell>) {}
+}
+
+/// The key of the window a handle belongs to.
+struct Key(u32);
+impl Dispatch2<ZcosmicToplevelHandleV1, Shell> for Key {
+    fn event(&self, sh: &mut Shell, _: &ZcosmicToplevelHandleV1, event: top::Event, _: &Connection, _: &QueueHandle<Shell>) {
+        let state = match event {
+            top::Event::State { state } => state,
+            top::Event::Geometry { output, x, y, width, height } => {
+                let here = sh.main.as_ref() == Some(&output);
+                if let Some(w) = sh.ui.wins.iter_mut().find(|w| w.key == self.0 && here) {
+                    w.at = Rect(x as f32, y as f32, width as f32, height as f32);
+                }
+                return;
+            }
+            _ => return,
+        };
+        let on = |n: u32| state.chunks_exact(4).any(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) == n);
+        let Some(w) = sh.ui.wins.iter_mut().find(|w| w.key == self.0) else { return };
+        (w.covers, w.minimised, w.fullscreen) = (on(0), on(1), on(3));
+        if on(2) && !w.active {
+            sh.count += 1;
+            w.last = sh.count;
+        }
+        w.active = on(2);
+        sh.stepped = Instant::now();
+        sh.dirty(&[Kind::Bar, Kind::Dock]);
+    }
+}
+
+fn socket() -> PathBuf {
+    let dir = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(env::temp_dir);
+    dir.join(format!("fable-shell-{}", env::var("WAYLAND_DISPLAY").unwrap_or_default().replace('/', "_")))
+}
+
+fn main() {
+    // `fable-shell start`, `fable-shell volume-up`… talk to the shell that is already running.
+    let words: Vec<String> = env::args().skip(1).collect();
+    if !words.is_empty() {
+        let sent = UnixDatagram::unbound().and_then(|s| s.send_to(words.join(" ").as_bytes(), socket()));
+        if let Err(e) = sent {
+            eprintln!("fable-shell is not running: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // Month and day names, and 12 or 24 hours, follow the user's language.
+    unsafe { libc::setlocale(libc::LC_ALL, c"".as_ptr()) };
+
+    let conn = Connection::connect_to_env().expect("fable-shell needs a running window manager");
+    let (globals, queue) = registry_queue_init::<Shell>(&conn).expect("cannot list what the window manager offers");
+    let qh = queue.handle();
+    let mut events: EventLoop<Shell> = EventLoop::try_new().expect("cannot create the event loop");
+    let handle = events.handle();
+    WaylandSource::new(conn, queue).insert(handle.clone()).expect("cannot listen to the window manager");
+
+    let (tx, rx) = channel();
+    let _ = handle.insert_source(rx, |e, _, sh| {
+        if let Event::Msg(m) = e {
+            sh.message(m)
+        }
+    });
+    let _ = fs::remove_file(socket());
+    match UnixDatagram::bind(socket()) {
+        Ok(s) => {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let mut b = [0; 4096];
+                while let Ok(n) = s.recv(&mut b) {
+                    let _ = tx.send(Msg::Command(String::from_utf8_lossy(&b[..n]).into_owned()));
+                }
+            });
+        }
+        Err(e) => eprintln!("fable-shell: keyboard shortcuts will not work: {e}"),
+    }
+    let _ = handle.insert_source(Timer::immediate(), |_, _, sh| TimeoutAction::ToInstant(sh.tick()));
+
+    let shm = Shm::bind(&globals, &qh).expect("the window manager has no shared memory");
+    let mut sh = Shell {
+        registry: RegistryState::new(&globals),
+        seats: SeatState::new(&globals, &qh),
+        outputs: OutputState::new(&globals, &qh),
+        compositor: CompositorState::bind(&globals, &qh).expect("the window manager has no compositor"),
+        layers: LayerShell::bind(&globals, &qh).expect("the window manager does not support panels"),
+        pool: SlotPool::new(1 << 20, &shm).expect("cannot allocate memory for pictures"),
+        shm,
+        glass: globals.bind(&qh, 1..=1, Quiet).ok(),
+        corners: globals.bind(&qh, 2..=2, Quiet).ok(),
+        toplevels: ForeignToplevelList::new(&globals, &qh),
+        info: globals.bind(&qh, 2..=3, Quiet).ok(),
+        manager: globals.bind(&qh, 1..=4, Quiet).ok(),
+        qh,
+        handle,
+        to: sys::start(tx),
+        ui: Ui {
+            paint: Painter::new(),
+            apps: Apps::load(),
+            sys: Status::default(),
+            media: None::<Media>,
+            weather: Weather::default(),
+            power: sys::battery(),
+            wins: vec![],
+            screen: (1366., 768.),
+            query: String::new(),
+            all: false,
+            sel: None,
+            scroll: 0,
+            menu: vec![],
+            menu_at: (0., 0.),
+            sure: None,
+            quiet: false,
+            open: vec![],
+            flash: None,
+            big: false,
+            size: (104., 22.),
+            speed: (0., 0.),
+            near: 0.,
+            started: Instant::now(),
+            light: vec![],
+        },
+        panels: vec![],
+        tops: vec![],
+        count: 0,
+        main: None,
+        seat: None,
+        keyboard: None,
+        pointer: None,
+        drag: None,
+        scrolled: 0.,
+        hidden: 0.,
+        stepped: Instant::now(),
+        minute: 60,
+        beating: false,
+        exit: false,
+    };
+    while !sh.exit {
+        let late = sh.panels.iter().any(|p| p.ready && p.dirty && p.waiting.is_some());
+        if let Err(e) = events.dispatch(late.then_some(SLOW), &mut sh) {
+            eprintln!("fable-shell: {e}");
+            std::process::exit(1);
+        }
+        sh.flush();
+    }
+    let _ = fs::remove_file(socket());
+}
+
+impl Shell {
+    fn dirty(&mut self, kinds: &[Kind]) {
+        for p in self.panels.iter_mut().filter(|p| kinds.contains(&p.kind)) {
+            p.dirty = true;
+        }
+    }
+
+    /// Position and size on the screen. Zero means "as wide or high as the screen".
+    fn place(&self, kind: Kind) -> (f32, f32, f32, f32) {
+        let ((w, h), u) = (self.ui.screen, self.ui.widget());
+        let g = u * 0.08;
+        match kind {
+            Kind::Wallpaper | Kind::Outside => (0., 0., 0., 0.),
+            Kind::Bar => (0., 0., 0., BAR),
+            Kind::Clock => (g, BAR + g, u, u),
+            Kind::Calendar => (2. * g + u, BAR + g, u * 1.1, u),
+            Kind::Weather => (g, BAR + 2. * g + u, u, u),
+            Kind::Island => ((w - ISLAND.0) / 2., 0., ISLAND.0, ISLAND.1),
+            Kind::Dock => {
+                let s = self.ui.slab();
+                let (dw, dh) = (s.0 + 2. * DOCK_SIDE, s.1 + DOCK_TOP + DOCK_GAP);
+                // Two pixels stay on screen to notice the mouse.
+                ((w - dw) / 2., h - dh + self.hidden * (dh - 2.), dw, dh)
+            }
+            Kind::Start => {
+                let (sw, sh) = self.ui.start_size();
+                let floor = h - DOCK_GAP - self.ui.slab().1;
+                ((w - sw) / 2., BAR + ((floor - BAR - sh) / 2.).max(6.), sw, sh)
+            }
+            Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, CENTRE.1),
+            Kind::Menu => {
+                let mh = self.ui.menu_height();
+                let (x, y) = self.ui.menu_at;
+                (x.clamp(4., w - MENU_WIDTH - 4.), if y + mh > h - 4. { (y - mh).max(BAR) } else { y }, MENU_WIDTH, mh)
+            }
+        }
+    }
+
+    fn settle(&self, p: &Panel) {
+        let (x, y, w, h) = self.place(p.kind);
+        p.layer.set_size(w.round() as u32, h.round() as u32);
+        if !matches!(p.kind, Kind::Wallpaper | Kind::Bar | Kind::Outside) {
+            // Panels are cut off at the right and bottom of the screen, unless they hang from that edge.
+            let below = self.ui.screen.1 - y - h;
+            p.layer.set_margin(y.round() as i32, 0, if p.kind == Kind::Dock { below.round() as i32 } else { 0 }, x.round() as i32);
+        }
+        p.layer.commit();
+    }
+
+    fn add(&mut self, kind: Kind, output: &wl_output::WlOutput) {
+        let surface = self.compositor.create_surface(&self.qh);
+        let level = match kind {
+            Kind::Wallpaper => Layer::Background,
+            Kind::Clock | Kind::Calendar | Kind::Weather => Layer::Bottom,
+            // Panels on the top level get clear glass, the ones above it frosted glass.
+            Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre => Layer::Top,
+            Kind::Start | Kind::Menu => Layer::Overlay,
+        };
+        let name = format!("fable-{}", format!("{kind:?}").to_lowercase());
+        let layer = self.layers.create_layer_surface(&self.qh, surface, level, Some(name), Some(output));
+        layer.set_anchor(match kind {
+            Kind::Wallpaper | Kind::Outside => Anchor::all(),
+            Kind::Bar => Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+            Kind::Dock => Anchor::BOTTOM | Anchor::LEFT,
+            _ => Anchor::TOP | Anchor::LEFT,
+        });
+        layer.set_exclusive_zone(match kind {
+            Kind::Bar => BAR as i32,
+            Kind::Outside => 0,
+            _ => -1,
+        });
+        if matches!(kind, Kind::Start | Kind::Centre | Kind::Menu) {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        }
+        let see_through = matches!(kind, Kind::Wallpaper | Kind::Outside | Kind::Island);
+        let glass = self.glass.as_ref().filter(|_| !see_through).map(|g| g.get_background_effect(layer.wl_surface(), &self.qh, Quiet));
+        let SurfaceKind::Wlr(wlr) = layer.kind() else { return };
+        let corners = self.corners.as_ref().filter(|_| !see_through).map(|c| c.get_corner_radius_layer(wlr, &self.qh, Quiet));
+        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![] };
+        self.settle(&p);
+        self.panels.push(p);
+    }
+
+    fn take_screen(&mut self, output: wl_output::WlOutput) {
+        if let Some((w, h)) = self.outputs.info(&output).and_then(|i| i.logical_size) {
+            self.ui.screen = (w as f32, h as f32);
+        }
+        for k in [Kind::Bar, Kind::Dock, Kind::Island, Kind::Clock, Kind::Calendar] {
+            self.add(k, &output);
+        }
+        if !self.ui.weather.place.is_empty() {
+            self.add(Kind::Weather, &output);
+        }
+        self.main = Some(output);
+    }
+
+    fn close(&mut self) {
+        let was = std::mem::take(&mut self.ui.open);
+        self.panels.retain(|p| p.kind != Kind::Outside && !was.contains(&p.kind));
+        self.ui.sure = None;
+        self.drag = None;
+        self.dirty(&[Kind::Bar]);
+    }
+
+    /// Opens one of the pop-up panels, or closes it if it was open.
+    fn toggle(&mut self, kind: Kind) {
+        let was = self.ui.open.contains(&kind);
+        self.close();
+        let (false, Some(main)) = (was, self.main.clone()) else { return };
+        if kind == Kind::Start {
+            self.ui.query.clear();
+            (self.ui.all, self.ui.sel, self.ui.scroll) = (false, None, 0);
+            self.ui.apps.scan();
+        }
+        self.ui.open.push(kind);
+        self.add(Kind::Outside, &main);
+        self.add(kind, &main);
+        self.dirty(&[Kind::Bar]);
+    }
+
+    fn menu(&mut self, at: (f32, f32), items: Vec<(String, Act)>) {
+        self.close();
+        self.ui.menu = items;
+        self.ui.menu_at = at;
+        self.toggle(Kind::Menu);
+    }
+
+    fn flash(&mut self, f: Flash) {
+        let secs = match &f {
+            Flash::Note(_) => 5.,
+            Flash::Power(..) => 3.,
+            _ => 1.6,
+        };
+        let until = Instant::now() + Duration::from_secs_f32(secs);
+        if let Some((Flash::Note(old), _)) = self.ui.flash.replace((f, until)) {
+            let same = matches!(&self.ui.flash, Some((Flash::Note(n), _)) if n.id == old.id);
+            if !same {
+                let _ = self.to.send(Do::NoteClosed(old.id, false));
+            }
+        }
+        let _ = self.handle.insert_source(Timer::from_deadline(until), move |_, _, sh| {
+            if sh.ui.flash.as_ref().is_some_and(|f| f.1 <= until) {
+                sh.unflash(false);
+            }
+            TimeoutAction::Drop
+        });
+        self.wake_island();
+    }
+
+    fn unflash(&mut self, clicked: bool) {
+        if let Some((Flash::Note(n), _)) = self.ui.flash.take() {
+            let _ = self.to.send(Do::NoteClosed(n.id, clicked && n.action));
+            if clicked && let Some(id) = self.ui.apps.of_window(&n.app).map(|a| a.id.clone()) {
+                self.show_app(&id);
+            }
+        }
+        self.wake_island();
+    }
+
+    fn wake_island(&mut self) {
+        self.stepped = Instant::now();
+        self.dirty(&[Kind::Island]);
+        let playing = self.ui.media.as_ref().is_some_and(|m| m.playing);
+        if playing && !self.beating {
+            self.beating = true;
+            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(140)), |_, _, sh| {
+                let playing = sh.ui.media.as_ref().is_some_and(|m| m.playing);
+                sh.beating = playing;
+                if !playing {
+                    return TimeoutAction::Drop;
+                }
+                if sh.ui.flash.is_none() && !sh.ui.wins.iter().any(|w| w.fullscreen && w.active) {
+                    sh.dirty(&[Kind::Island]);
+                }
+                TimeoutAction::ToDuration(Duration::from_millis(140))
+            });
+        }
+    }
+
+    /// Clock and battery. Returns when to look again.
+    fn tick(&mut self) -> Instant {
+        let (now, power) = (Now::get(), sys::battery());
+        if power != self.ui.power {
+            if let (Some((old, was)), Some((p, on))) = (self.ui.power, power) {
+                let low = !on && [20, 10].iter().any(|l| old > *l && p <= *l);
+                if on != was || low {
+                    self.flash(Flash::Power(p, on));
+                }
+            }
+            self.ui.power = power;
+            self.dirty(&[Kind::Bar]);
+        }
+        if now.minute != self.minute {
+            self.minute = now.minute;
+            self.dirty(&[Kind::Bar, Kind::Clock, Kind::Calendar]);
+            let _ = self.to.send(Do::Look);
+        }
+        sys::until_next_minute(&now).min(Instant::now() + Duration::from_secs(5))
+    }
+
+    fn message(&mut self, m: Msg) {
+        match m {
+            // A value being dragged is newer than the one just read.
+            Msg::Status(s) if self.drag.is_none() => {
+                self.ui.sys = s;
+                self.dirty(&[Kind::Bar, Kind::Centre]);
+            }
+            Msg::Status(_) => {}
+            Msg::Media(m) => {
+                self.ui.media = m;
+                self.dirty(&[Kind::Centre]);
+                self.wake_island();
+            }
+            Msg::Weather(w) => {
+                self.ui.weather = w;
+                if let (Some(o), false) = (self.main.clone(), self.panels.iter().any(|p| p.kind == Kind::Weather)) {
+                    self.add(Kind::Weather, &o);
+                }
+                self.dirty(&[Kind::Weather]);
+            }
+            Msg::Note(n) if self.ui.quiet => drop(self.to.send(Do::NoteClosed(n.id, false))),
+            Msg::Note(n) => self.flash(Flash::Note(n)),
+            Msg::NoteGone(id) => {
+                if matches!(&self.ui.flash, Some((Flash::Note(n), _)) if n.id == id) {
+                    self.unflash(false);
+                }
+            }
+            Msg::Command(c) => {
+                let (word, rest) = c.split_once(' ').unwrap_or((&c, ""));
+                match word {
+                    "start" => self.toggle(Kind::Start),
+                    "centre" => self.act(Act::Centre, (0., 0.)),
+                    "volume-up" => self.volume(self.ui.sys.volume + 0.05),
+                    "volume-down" => self.volume(self.ui.sys.volume - 0.05),
+                    "mute" => {
+                        self.act(Act::Mute, (0., 0.));
+                        self.flash(Flash::Volume);
+                    }
+                    "bright-up" => self.bright(0.05),
+                    "bright-down" => self.bright(-0.05),
+                    "play" | "next" | "previous" => {
+                        let method = if word == "play" { "PlayPause" } else if word == "next" { "Next" } else { "Previous" };
+                        self.act(Act::Player(method), (0., 0.))
+                    }
+                    "screenshot" => self.act(Act::Screenshot, (0., 0.)),
+                    "lock" => run(LOCK),
+                    "menu" => self.act(Act::FableMenu, (0., 0.)),
+                    // shortcut: goes back and forth between the last two windows, add a list to pick from when that is not enough.
+                    "switch" => {
+                        let mut order: Vec<(u64, u32)> = self.ui.wins.iter().map(|w| (w.last, w.key)).collect();
+                        order.sort_unstable_by(|a, b| b.cmp(a));
+                        if let Some((_, key)) = order.get(1).or(order.first()) {
+                            self.focus(*key);
+                        }
+                    }
+                    "wallpaper" => {
+                        let file = apps::config().join("fable-os/wallpaper");
+                        let _ = fs::create_dir_all(apps::config().join("fable-os"));
+                        match fs::write(file, rest) {
+                            Ok(()) => self.dirty(&[Kind::Wallpaper]),
+                            Err(e) => eprintln!("fable-shell: cannot save the wallpaper: {e}"),
+                        }
+                    }
+                    "shot" => {
+                        let name = rest.rsplit('/').next().unwrap_or(rest).to_owned();
+                        self.flash(Flash::Note(Note { id: 0, app: String::new(), icon: rest.into(), title: "Screenshot saved".into(), body: name, action: false }))
+                    }
+                    _ => eprintln!("fable-shell: unknown command {word}"),
+                }
+            }
+        }
+    }
+
+    fn volume(&mut self, v: f32) {
+        (self.ui.sys.volume, self.ui.sys.muted) = (v.clamp(0., 1.), false);
+        let _ = self.to.send(Do::Volume(self.ui.sys.volume));
+        self.dirty(&[Kind::Centre]);
+        self.flash(Flash::Volume);
+    }
+    fn bright(&mut self, by: f32) {
+        let Some(v) = self.ui.sys.bright else { return };
+        let v = (v + by).clamp(0.02, 1.);
+        self.ui.sys.bright = Some(v);
+        let _ = self.to.send(Do::Bright(v));
+        self.dirty(&[Kind::Centre]);
+        self.flash(Flash::Bright);
+    }
+
+    fn focus(&self, key: u32) {
+        let Some(c) = self.tops.iter().find(|t| t.key == key).and_then(|t| t.cosmic.as_ref()) else { return };
+        if let (Some(m), Some(seat)) = (&self.manager, &self.seat) {
+            m.unset_minimized(c);
+            m.activate(c, seat);
+        }
+    }
+    fn show_app(&self, id: &str) {
+        if let Some(w) = self.ui.wins.iter().filter(|w| w.app == id).max_by_key(|w| w.last) {
+            self.focus(w.key);
+        }
+    }
+
+    /// `at` is where the click landed on the screen.
+    fn act(&mut self, a: Act, at: (f32, f32)) {
+        match a {
+            Act::Nothing => {}
+            Act::FableMenu => {
+                if self.ui.open.contains(&Kind::Menu) {
+                    return self.close();
+                }
+                let item = |s: &str, a| (s.to_owned(), a);
+                let pick = r#"f=$(kdialog --getopenfilename "$HOME/Pictures" "image/png image/jpeg") && exec fable-shell wallpaper "$f""#;
+                self.menu(
+                    (8., BAR + 4.),
+                    vec![
+                        item("About This Computer", Act::Run("exec konsole --hold -e fastfetch")),
+                        item("", Act::Nothing),
+                        item("System Settings…", Act::Run("exec systemsettings")),
+                        item("Wallpaper…", Act::Run(pick)),
+                        item("Task Manager", Act::Run("exec plasma-systemmonitor")),
+                        item("", Act::Nothing),
+                        item("Lock Screen", Act::Run(LOCK)),
+                        item("Sleep", Act::Run(SLEEP)),
+                        item("Restart…", Act::Power("reboot")),
+                        item("Shut Down…", Act::Power("poweroff")),
+                        item("Log Out…", Act::Power("logout")),
+                    ],
+                )
+            }
+            Act::Start => self.toggle(Kind::Start),
+            Act::Centre => {
+                self.toggle(Kind::Centre);
+                let _ = self.to.send(Do::Look);
+            }
+            Act::Island => {
+                self.ui.big = !self.ui.big;
+                self.wake_island();
+            }
+            Act::AllApps(all) => {
+                (self.ui.all, self.ui.sel, self.ui.scroll) = (all, None, 0);
+                self.dirty(&[Kind::Start]);
+            }
+            Act::Launch(id) => {
+                self.close();
+                self.ui.apps.launch(&id);
+            }
+            Act::Task(id) => {
+                let mine: Vec<&Win> = self.ui.wins.iter().filter(|w| w.app == id).collect();
+                match mine.iter().find(|w| w.active && !w.minimised) {
+                    None if mine.is_empty() => self.ui.apps.launch(&id),
+                    None => self.show_app(&id),
+                    // Several windows: each click brings the one that waited longest.
+                    Some(_) if mine.len() > 1 => mine.iter().min_by_key(|w| w.last).map(|w| w.key).into_iter().for_each(|k| self.focus(k)),
+                    Some(w) => {
+                        if let (Some(m), Some(c)) = (&self.manager, self.tops.iter().find(|t| t.key == w.key).and_then(|t| t.cosmic.as_ref())) {
+                            m.set_minimized(c);
+                        }
+                    }
+                }
+            }
+            Act::Pin(dock, id) => {
+                self.close();
+                self.ui.apps.toggle(dock, &id);
+                self.resize_dock();
+            }
+            Act::CloseApp(id) => {
+                self.close();
+                for w in self.ui.wins.iter().filter(|w| w.app == id) {
+                    if let (Some(m), Some(c)) = (&self.manager, self.tops.iter().find(|t| t.key == w.key).and_then(|t| t.cosmic.as_ref())) {
+                        m.close(c);
+                    }
+                }
+            }
+            Act::Run(cmd) => {
+                self.close();
+                run(cmd);
+            }
+            Act::Screenshot => {
+                self.close();
+                // The panel needs a moment to leave the screen.
+                run(r#"sleep .3; d=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME"); f="$d/Screenshot $(date '+%F %H-%M-%S').png"; grim "$f" && exec fable-shell shot "$f""#);
+            }
+            Act::Wifi => {
+                self.ui.sys.wifi = !self.ui.sys.wifi;
+                let _ = self.to.send(Do::Wifi(self.ui.sys.wifi));
+                self.dirty(&[Kind::Centre, Kind::Bar]);
+            }
+            Act::Bluetooth => {
+                self.ui.sys.bluetooth = !self.ui.sys.bluetooth;
+                let _ = self.to.send(Do::Bluetooth(self.ui.sys.bluetooth));
+                self.dirty(&[Kind::Centre]);
+            }
+            Act::Focus => {
+                self.ui.quiet = !self.ui.quiet;
+                self.dirty(&[Kind::Centre]);
+            }
+            Act::Mode(m) => {
+                self.ui.sys.mode = m;
+                let _ = self.to.send(Do::Mode(m));
+                self.dirty(&[Kind::Centre]);
+                self.flash(Flash::Mode(m));
+            }
+            Act::Mute => {
+                self.ui.sys.muted = !self.ui.sys.muted;
+                let _ = self.to.send(Do::Mute(self.ui.sys.muted));
+                self.dirty(&[Kind::Centre]);
+            }
+            Act::Volume | Act::Bright => {
+                let t = slider(&a);
+                let v = ((at.0 - self.place(Kind::Centre).0 - t.0) / t.2).clamp(0., 1.);
+                if a == Act::Volume {
+                    (self.ui.sys.volume, self.ui.sys.muted) = (v, false);
+                    let _ = self.to.send(Do::Volume(v));
+                } else if self.ui.sys.bright.is_some() {
+                    self.ui.sys.bright = Some(v.max(0.02));
+                    let _ = self.to.send(Do::Bright(v.max(0.02)));
+                }
+                self.drag = Some(a);
+                self.dirty(&[Kind::Centre]);
+            }
+            Act::Player(method) => {
+                if let Some(m) = &self.ui.media {
+                    let _ = self.to.send(Do::Player(m.player.clone(), method));
+                }
+            }
+            Act::Power(what) if self.ui.sure == Some(what) => {
+                self.close();
+                match what {
+                    "logout" => self.exit = true,
+                    "reboot" => run("exec systemctl reboot"),
+                    _ => run("exec systemctl poweroff"),
+                }
+            }
+            Act::Power(what) => {
+                self.ui.sure = Some(what);
+                self.dirty(&[Kind::Menu, Kind::Start]);
+            }
+            Act::NoteClicked => self.unflash(true),
+        }
+    }
+
+    /// Right-click menus of the dock and the Start menu.
+    fn context(&mut self, a: Act, at: (f32, f32)) {
+        let (id, in_dock) = match a {
+            Act::Task(id) => (id, true),
+            Act::Launch(id) => (id, false),
+            _ => return,
+        };
+        let known = self.ui.apps.get(&id).is_some();
+        let mut items = vec![];
+        if known {
+            let has = |l: &[String]| l.contains(&id);
+            items.push((if in_dock { "New Window" } else { "Open" }.into(), Act::Launch(id.clone())));
+            items.push((if has(&self.ui.apps.dock) { "Remove from Dock" } else { "Keep in Dock" }.into(), Act::Pin(true, id.clone())));
+            if !in_dock {
+                items.push((if has(&self.ui.apps.start) { "Unpin from Start" } else { "Pin to Start" }.into(), Act::Pin(false, id.clone())));
+            }
+        }
+        if in_dock && self.ui.wins.iter().any(|w| w.app == id) {
+            items.push(("Close".into(), Act::CloseApp(id)));
+        }
+        self.menu(at, items);
+    }
+
+    fn resize_dock(&mut self) {
+        if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Dock) {
+            self.settle(p);
+        }
+        self.dirty(&[Kind::Dock, Kind::Bar]);
+    }
+
+    fn windows_changed(&mut self, ext: &ExtForeignToplevelHandleV1) {
+        let (Some(t), Some(i)) = (self.tops.iter().find(|t| t.ext == *ext), self.toplevels.info(ext)) else { return };
+        if self.ui.apps.of_window(&i.app_id).is_none() {
+            self.ui.apps.scan();
+        }
+        let app = self.ui.apps.of_window(&i.app_id).map_or(i.app_id, |a| a.id.clone());
+        if let Some(w) = self.ui.wins.iter_mut().find(|w| w.key == t.key) {
+            (w.title, w.app) = (i.title, app);
+        }
+        self.resize_dock();
+    }
+
+    /// Moves every running animation on by the time that passed.
+    fn step(&mut self) {
+        let dt = self.stepped.elapsed().as_secs_f32().min(0.05);
+        self.stepped = Instant::now();
+        let dock = self.panels.iter().find(|p| p.kind == Kind::Dock);
+        let over = dock.is_some_and(|p| p.ptr.is_some());
+        let toward = |v: &mut f32, goal: f32, rate: f32| {
+            let old = *v;
+            *v += (goal - *v) * (1. - (-rate * dt).exp());
+            if (*v - goal).abs() < 0.004 {
+                *v = goal;
+            }
+            *v != old
+        };
+        if toward(&mut self.ui.near, over as u8 as f32, 18.) {
+            self.dirty(&[Kind::Dock]);
+        }
+        let covered = !over && self.ui.wins.iter().any(|w| (w.covers || w.fullscreen) && !w.minimised);
+        if toward(&mut self.hidden, covered as u8 as f32, 14.) {
+            self.resize_dock();
+        }
+        let goal = self.ui.island_goal();
+        let ui = &mut self.ui;
+        let still = |v: f32, s: f32, g: f32| (v - g).abs() < 0.3 && s.abs() < 4.;
+        if still(ui.size.0, ui.speed.0, goal.0) && still(ui.size.1, ui.speed.1, goal.1) {
+            if ui.size != goal {
+                (ui.size, ui.speed) = (goal, (0., 0.));
+                self.dirty(&[Kind::Island]);
+            }
+            return;
+        }
+        // A spring, in small steps so it stays stable on slow frames.
+        for _ in 0..4 {
+            let dt = dt / 4.;
+            let pull = |v: &mut f32, s: &mut f32, g: f32, max: f32| {
+                *s += (320. * (g - *v) - 27. * *s) * dt;
+                *v = (*v + *s * dt).clamp(20., max);
+            };
+            pull(&mut ui.size.0, &mut ui.speed.0, goal.0, ISLAND.0);
+            pull(&mut ui.size.1, &mut ui.speed.1, goal.1, ISLAND.1 - 4.);
+        }
+        self.dirty(&[Kind::Island]);
+    }
+
+    fn flush(&mut self) {
+        let mut due = vec![];
+        for (i, p) in self.panels.iter_mut().enumerate().filter(|(_, p)| p.ready && p.dirty && p.waiting.is_none_or(|w| w.elapsed() >= SLOW)) {
+            p.dirty = false;
+            due.push(i);
+        }
+        if due.is_empty() {
+            return;
+        }
+        // What still moves marks itself dirty again and is drawn with the next frame.
+        self.step();
+        due.into_iter().for_each(|i| self.draw(i));
+    }
+
+    fn draw(&mut self, i: usize) {
+        let p = &mut self.panels[i];
+        let (w, h) = p.size;
+        let (kind, k) = (p.kind, p.scale as u32);
+        let mut shaded = false;
+        let mut scene = self.ui.scene(kind, (w as f32, h as f32), p.ptr);
+        let (pw, ph) = ((w * k) as i32, (h * k) as i32);
+        let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else {
+            return eprintln!("fable-shell: no memory to draw {kind:?}");
+        };
+        self.ui.paint.paint(&scene, canvas, w * k, h * k, k as f32);
+        p.hits = std::mem::take(&mut scene.hits);
+        p.waiting = Some(Instant::now());
+        if kind == Kind::Wallpaper && Some(&p.output) == self.main.as_ref() {
+            self.ui.light = light(canvas, (w * k) as usize, (h * k) as usize);
+            shaded = true;
+        }
+
+        // The clear part, and how far it is from each edge of the panel.
+        let (radius, top, side, below) = match kind {
+            Kind::Bar => (0, 0, 0, 0),
+            Kind::Dock => (21, DOCK_TOP as i32, DOCK_SIDE as i32, DOCK_GAP as i32),
+            Kind::Start => (34, 0, 0, 0),
+            Kind::Centre => (panels::PANE as i32, 0, 0, 0),
+            Kind::Menu => (14, 0, 0, 0),
+            _ => (28, 0, 0, 0),
+        };
+        let (gw, gh) = (w as i32 - 2 * side, h as i32 - top - below);
+        if let (Some(g), Ok(r)) = (&p.glass, Region::new(&self.compositor)) {
+            // The window manager counts from the corner of the glass, not of the panel.
+            for q in &scene.panes {
+                r.add(q.0 as i32, q.1 as i32, q.2 as i32, q.3 as i32);
+            }
+            if scene.panes.is_empty() {
+                r.add(0, 0, gw, gh);
+            }
+            g.set_blur_region(Some(r.wl_region()));
+        }
+        if let Some(c) = &p.corners {
+            let r = radius.min(gw.min(gh) / 2) as u32;
+            c.set_padding(top, side, below, side);
+            c.set_radius(r, r, r, r);
+        }
+        // Clicks beside the island and above the dock belong to what is underneath.
+        let own = match kind {
+            Kind::Island => Some(self.ui.island_rect()),
+            Kind::Dock if self.hidden < 0.5 => Some(Rect(side as f32, top as f32, gw as f32, (gh + below) as f32)),
+            _ => None,
+        };
+        let s = p.layer.wl_surface();
+        match (own, Region::new(&self.compositor)) {
+            (Some(o), Ok(r)) => {
+                r.add(o.0 as i32, o.1 as i32, o.2 as i32, o.3 as i32);
+                s.set_input_region(Some(r.wl_region()));
+            }
+            _ => s.set_input_region(None),
+        }
+        s.set_buffer_scale(k as i32);
+        s.damage_buffer(0, 0, pw, ph);
+        s.frame(&self.qh, FrameCallbackData(s.clone()));
+        if let Err(e) = buffer.attach_to(s) {
+            eprintln!("fable-shell: {e}");
+        }
+        p.layer.commit();
+
+        if shaded {
+            self.dirty(&[Kind::Calendar, Kind::Weather]);
+        }
+    }
+
+    fn key(&mut self, e: KeyEvent) {
+        if e.keysym == Keysym::Escape && (self.ui.query.is_empty() || !self.ui.open.contains(&Kind::Start)) {
+            return self.close();
+        }
+        if !self.ui.open.contains(&Kind::Start) {
+            return;
+        }
+        let (cols, n) = (self.ui.columns(), self.ui.shown().len());
+        let last = n.saturating_sub(1);
+        let sel = self.ui.sel;
+        match e.keysym {
+            Keysym::Escape => {
+                self.ui.query.clear();
+                self.ui.sel = None;
+            }
+            Keysym::Return | Keysym::KP_Enter => {
+                let pick = sel.or((!self.ui.query.is_empty()).then_some(0));
+                if let Some(id) = pick.and_then(|i| self.ui.shown().get(i).map(|a| a.id.clone())) {
+                    return self.act(Act::Launch(id), (0., 0.));
+                }
+            }
+            Keysym::Right | Keysym::Tab => self.ui.sel = Some(sel.map_or(0, |s| s + 1).min(last)),
+            Keysym::Left | Keysym::ISO_Left_Tab => self.ui.sel = Some(sel.unwrap_or(0).saturating_sub(1)),
+            Keysym::Down => self.ui.sel = Some(sel.map_or(0, |s| if s + cols <= last { s + cols } else { s })),
+            Keysym::Up => self.ui.sel = Some(sel.map_or(0, |s| if s >= cols { s - cols } else { s })),
+            Keysym::BackSpace => {
+                self.ui.query.pop();
+                (self.ui.sel, self.ui.scroll) = (None, 0);
+            }
+            _ => {
+                let Some(t) = e.utf8.filter(|t| !t.chars().any(char::is_control)) else { return };
+                if self.ui.query.len() < 100 {
+                    self.ui.query += &t;
+                }
+                (self.ui.sel, self.ui.scroll) = ((!self.ui.query.is_empty()).then_some(0), 0);
+            }
+        }
+        if n == 0 {
+            self.ui.sel = None;
+        }
+        if let (Some(s), true) = (self.ui.sel, self.ui.all || !self.ui.query.is_empty()) {
+            let (row, rows) = (s / cols, self.ui.rows());
+            self.ui.scroll = self.ui.scroll.clamp((row + 1).saturating_sub(rows), row);
+        }
+        self.dirty(&[Kind::Start]);
+    }
+}
+
+/// Average brightness of the wallpaper in 32 by 18 fields.
+fn light(px: &[u8], w: usize, h: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(32 * 18);
+    for y in 0..18 {
+        for x in 0..32 {
+            let (mut sum, mut n) = (0f32, 0f32);
+            for py in (y * h / 18..(y + 1) * h / 18).step_by(4) {
+                for p in (x * w / 32..(x + 1) * w / 32).step_by(4) {
+                    let c = &px[(py * w + p) * 4..];
+                    sum += 0.114 * c[0] as f32 + 0.587 * c[1] as f32 + 0.299 * c[2] as f32;
+                    n += 255.;
+                }
+            }
+            out.push(sum / n.max(1.));
+        }
+    }
+    out
+}
+
+impl PointerHandler for Shell {
+    fn pointer_frame(&mut self, conn: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
+        for e in events {
+            let Some(i) = self.panels.iter().position(|p| *p.layer.wl_surface() == e.surface) else { continue };
+            let kind = self.panels[i].kind;
+            let pos = (e.position.0 as f32, e.position.1 as f32);
+            let origin = self.place(kind);
+            let at = (origin.0 + pos.0, if kind == Kind::Outside { BAR } else { origin.1 } + pos.1);
+            match e.kind {
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if matches!(e.kind, PointerEventKind::Enter { .. }) {
+                        if let Some(p) = &self.pointer {
+                            let _ = p.set_cursor(conn, CursorIcon::Default);
+                        }
+                        self.stepped = Instant::now();
+                    }
+                    let p = &mut self.panels[i];
+                    let hover = |q: Option<(f32, f32)>| q.and_then(|q| p.hits.iter().position(|h| h.0.has(q)));
+                    // Only the dock follows the mouse; the rest changes when another button is under it.
+                    let changed = hover(p.ptr) != hover(Some(pos));
+                    p.ptr = Some(pos);
+                    p.dirty |= changed || kind == Kind::Dock;
+                    if let Some(a) = self.drag.clone() {
+                        self.act(a, at);
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    let p = &mut self.panels[i];
+                    p.ptr = None;
+                    p.dirty = true;
+                    self.stepped = Instant::now();
+                    if kind == Kind::Island {
+                        self.ui.big = false;
+                    }
+                }
+                PointerEventKind::Press { button, .. } => {
+                    let hit = self.panels[i].hits.iter().find(|h| h.0.has(pos)).map(|h| h.1.clone());
+                    match (button, hit) {
+                        _ if kind == Kind::Outside => self.close(),
+                        // Between two controls there is nothing to hold on to.
+                        (_, None) if kind == Kind::Centre => self.close(),
+                        (0x110, Some(a)) => self.act(a, at),
+                        (0x111, Some(a)) => self.context(a, at),
+                        // The middle button opens another window.
+                        (0x112, Some(Act::Task(id))) => self.ui.apps.launch(&id),
+                        _ => {}
+                    }
+                }
+                PointerEventKind::Release { .. } => self.drag = None,
+                PointerEventKind::Axis { vertical, .. } if kind == Kind::Start => {
+                    self.scrolled += vertical.absolute;
+                    let rows = (self.scrolled / 15.).trunc();
+                    if rows != 0. {
+                        self.scrolled = 0.;
+                        self.ui.scroll = self.ui.scroll.saturating_add_signed(rows.signum() as isize);
+                        self.ui.sel = None;
+                        self.dirty(&[Kind::Start]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+impl KeyboardHandler for Shell {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &WlSurface, _: u32) {}
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        self.key(e)
+    }
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        self.key(e)
+    }
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: Modifiers, _: RawModifiers, _: u32) {}
+}
+
+impl SeatHandler for Shell {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats
+    }
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, c: Capability) {
+        if c == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seats.get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), Box::new(|sh, _, e| sh.key(e))).ok();
+        }
+        if c == Capability::Pointer && self.pointer.is_none() {
+            let surface = self.compositor.create_surface(qh);
+            self.pointer = self.seats.get_pointer_with_theme::<_, ()>(qh, &seat, self.shm.wl_shm(), surface, ThemeSpec::default()).ok();
+        }
+        self.seat = Some(seat);
+    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, c: Capability) {
+        match c {
+            Capability::Keyboard => drop(self.keyboard.take().map(|k| k.release())),
+            Capability::Pointer => drop(self.pointer.take()),
+            _ => {}
+        }
+    }
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl ForeignToplevelListHandler for Shell {
+    fn foreign_toplevel_list_state(&mut self) -> &mut ForeignToplevelList {
+        &mut self.toplevels
+    }
+    fn new_toplevel(&mut self, _: &Connection, qh: &QueueHandle<Self>, ext: ExtForeignToplevelHandleV1) {
+        self.count += 1;
+        let key = self.count as u32;
+        let cosmic = self.info.as_ref().map(|i| i.get_cosmic_toplevel(&ext, qh, Key(key)));
+        self.tops.push(Top { key, ext: ext.clone(), cosmic });
+        self.ui.wins.push(Win { key, app: String::new(), title: String::new(), active: false, minimised: false, covers: false, fullscreen: false, last: self.count, at: Rect(0., 0., 0., 0.) });
+        self.windows_changed(&ext);
+    }
+    fn update_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, ext: ExtForeignToplevelHandleV1) {
+        self.windows_changed(&ext);
+    }
+    fn toplevel_closed(&mut self, _: &Connection, _: &QueueHandle<Self>, ext: ExtForeignToplevelHandleV1) {
+        if let Some(i) = self.tops.iter().position(|t| t.ext == ext) {
+            let t = self.tops.remove(i);
+            self.ui.wins.retain(|w| w.key != t.key);
+            t.cosmic.iter().for_each(|c| c.destroy());
+        }
+        self.stepped = Instant::now();
+        self.resize_dock();
+    }
+}
+
+impl LayerShellHandler for Shell {
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        self.panels.retain(|p| p.layer != *layer);
+    }
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, c: LayerSurfaceConfigure, _: u32) {
+        let Some(p) = self.panels.iter_mut().find(|p| p.layer == *layer) else { return };
+        if c.new_size.0 > 0 && c.new_size.1 > 0 {
+            p.dirty |= p.size != c.new_size;
+            (p.size, p.ready) = (c.new_size, true);
+        }
+    }
+}
+
+impl CompositorHandler for Shell {
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &WlSurface, scale: i32) {
+        if let Some(p) = self.panels.iter_mut().find(|p| p.layer.wl_surface() == s) {
+            p.dirty |= p.scale != scale;
+            p.scale = scale;
+        }
+    }
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: wl_output::Transform) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, s: &WlSurface, _: u32) {
+        if let Some(p) = self.panels.iter_mut().find(|p| p.layer.wl_surface() == s) {
+            p.waiting = None;
+        }
+    }
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &wl_output::WlOutput) {}
+}
+
+impl OutputHandler for Shell {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.add(Kind::Wallpaper, &output);
+        if self.main.is_none() {
+            self.take_screen(output);
+        }
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let size = self.outputs.info(&output).and_then(|i| i.logical_size).map(|(w, h)| (w as f32, h as f32));
+        if let (Some(size), true) = (size, self.main.as_ref() == Some(&output) && size != Some(self.ui.screen)) {
+            self.ui.screen = size;
+            self.close();
+            for p in &mut self.panels {
+                p.dirty = true;
+            }
+            for p in &self.panels {
+                self.settle(p);
+            }
+        }
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.panels.retain(|p| p.output != output);
+        if self.main.as_ref() == Some(&output) {
+            self.main = None;
+            self.ui.open.clear();
+            if let Some(next) = self.outputs.outputs().find(|o| *o != output) {
+                self.take_screen(next);
+            }
+        }
+    }
+}
+
+impl ShmHandler for Shell {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+impl ProvidesRegistryState for Shell {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+    registry_handlers![OutputState, SeatState];
+}
+delegate_registry!(Shell);
+delegate_dispatch2!(Shell);

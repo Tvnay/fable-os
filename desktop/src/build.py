@@ -185,7 +185,7 @@ keep = sorted(n for n in {f.stem for f in breeze.rglob('*.svg')} - mine if short
 (R / 'icons/breeze-names').write_text('\n'.join(keep) + '\n')
 
 # Apps whose icon is already finished art; AppIcon.qml puts every other app on a matching tile.
-own = """fable fable-store echo-music systemsettings kdesystemsettings brave-browser com.anthropic.Claude claude-desktop discord vlc mpv btop vim gvim micro org.kde.dolphin org.kde.konsole org.kde.kate org.kde.kwrite org.kde.ark org.kde.gwenview
+own = """fable fable-store fable-files echo-music systemsettings kdesystemsettings brave-browser com.anthropic.Claude claude-desktop discord vlc mpv btop vim gvim micro org.kde.dolphin org.kde.konsole org.kde.kate org.kde.kwrite org.kde.ark org.kde.gwenview
 org.kde.kcalc org.kde.kinfocenter org.kde.partitionmanager org.kde.filelight org.kde.haruna org.kde.kdeconnect.app org.kde.kdeconnect.nonplasma org.kde.kdeconnect.sms org.kde.kwalletmanager org.kde.kmenuedit
 org.kde.plasma.emojier org.kde.plasma-systemmonitor org.kde.spectacle org.pulseaudio.pavucontrol""".split()
 (R / 'common/icons.js').write_text('.pragma library\nconst own = new Set(' + repr(own) + ')\n')

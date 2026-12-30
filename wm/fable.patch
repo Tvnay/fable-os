@@ -118,10 +118,19 @@ index 0000000..96584da
 +    gl_FragColor = glass(p, geo_size * 0.5, p.x < 0.0 ? side.x : side.y, rim, shade) * alpha;
 +}
 diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
-index b8a7935..3c5d972 100644
+index b8a7935..1e9c89d 100644
 --- a/src/backend/render/wayland/blur_effect.rs
 +++ b/src/backend/render/wayland/blur_effect.rs
-@@ -27,14 +27,17 @@ use smithay::{
+@@ -22,19 +22,25 @@ use smithay::{
+     utils::{
+         Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap,
+     },
+-    wayland::compositor::SurfaceData,
++    wayland::{
++        compositor::SurfaceData,
++        shell::wlr_layer::{Layer, LayerSurfaceCachedState},
++    },
+ };
  use tracing::trace;
  
  use crate::{
@@ -141,7 +150,7 @@ index b8a7935..3c5d972 100644
  const MAX_STEPS: usize = 15;
  
  #[derive(Debug, Clone, Copy, PartialEq)]
-@@ -83,6 +86,7 @@ static BLUR_PARAMS: LazyLock<Vec<BlurParameters>> = LazyLock::new(|| {
+@@ -83,6 +89,7 @@ static BLUR_PARAMS: LazyLock<Vec<BlurParameters>> = LazyLock::new(|| {
  pub struct BlurShaders {
      down: GlesTexProgram,
      up: GlesTexProgram,
@@ -149,7 +158,7 @@ index b8a7935..3c5d972 100644
  }
  
  impl BlurShaders {
-@@ -102,7 +106,18 @@ impl BlurShaders {
+@@ -102,7 +109,18 @@ impl BlurShaders {
              ],
          )?;
  
@@ -169,7 +178,7 @@ index b8a7935..3c5d972 100644
      }
  
      pub fn get<R: AsGlowRenderer>(renderer: &R) -> Self {
-@@ -152,7 +167,6 @@ pub struct BlurElement {
+@@ -152,7 +170,6 @@ pub struct BlurElement {
      extended_offset: Point<f64, Logical>,
      geometry: Rectangle<f64, Logical>,
      scaling_shaders: BlurShaders,
@@ -177,7 +186,7 @@ index b8a7935..3c5d972 100644
      region: Vec<Rectangle<i32, Logical>>,
      offset: f64,
      passes: usize,
-@@ -178,6 +192,7 @@ impl BlurElement {
+@@ -178,9 +195,11 @@ impl BlurElement {
              output_scale,
              radii,
              strength,
@@ -185,13 +194,80 @@ index b8a7935..3c5d972 100644
          )
      }
  
-@@ -206,10 +221,12 @@ impl BlurElement {
-             output_scale,
-             radii,
-             strength,
-+            // The bar, dock and widgets are clear; windows are frosted so their text stays readable.
-+            states.role == Some("zwlr_layer_surface_v1"),
-         )
++    /// One pane of glass for each rectangle a panel asks for; a window is always a single pane.
+     pub fn from_surface<R: ImportAll + AsGlowRenderer>(
+         renderer: &mut R,
+         states: &SurfaceData,
+@@ -188,28 +207,61 @@ impl BlurElement {
+         output_scale: f64,
+         radii: [u8; 4],
+         strength: usize,
+-    ) -> Result<Option<Self>, R::Error> {
++    ) -> Result<Vec<Self>, R::Error> {
+         let mut blur_region_state = states.cached_state.get::<ComputedBlurRegionCachedState>();
+         let Some(region) = blur_region_state.current().blur_region.as_ref() else {
+-            return Ok(None);
++            return Ok(Vec::new());
+         };
+ 
+-        let state = states
+-            .data_map
+-            .get_or_insert_threadsafe::<Mutex<BlurState>, _>(Default::default);
++        let panel = states.role == Some("zwlr_layer_surface_v1");
++        // The dock and widgets are clear. Windows and panels above them are frosted, so text stays readable.
++        let clear = panel
++            && states
++                .cached_state
++                .get::<LayerSurfaceCachedState>()
++                .current()
++                .layer
++                != Layer::Overlay;
++        let panes: Vec<_> = if panel {
++            region
++                .iter()
++                .map(|rect| {
++                    let loc = geometry.loc + rect.loc.to_f64();
++                    (
++                        Rectangle::new(loc, rect.size.to_f64()),
++                        vec![Rectangle::from_size(rect.size)],
++                    )
++                })
++                .collect()
++        } else {
++            vec![(geometry, region.clone())]
++        };
+ 
+-        Self::internal(
+-            renderer,
+-            &mut state.lock().unwrap(),
+-            geometry,
+-            region,
+-            output_scale,
+-            radii,
+-            strength,
+-        )
++        let mut blur_states = states
++            .data_map
++            .get_or_insert_threadsafe::<Mutex<Vec<BlurState>>, _>(Default::default)
++            .lock()
++            .unwrap();
++        blur_states.resize_with(panes.len(), Default::default);
++
++        let mut elements = Vec::new();
++        for ((pane, region), state) in panes.iter().zip(blur_states.iter_mut()) {
++            let half = (pane.size.w.min(pane.size.h) / 2.).clamp(0., 255.) as u8;
++            elements.extend(Self::internal(
++                renderer,
++                state,
++                *pane,
++                region,
++                output_scale,
++                radii.map(|r| r.min(half)),
++                strength,
++                clear,
++            )?);
++        }
++        Ok(elements)
      }
  
 -    pub fn internal<R: ImportAll + AsGlowRenderer>(
@@ -199,7 +275,7 @@ index b8a7935..3c5d972 100644
          renderer: &mut R,
          state: &mut BlurState,
          geometry: Rectangle<f64, Logical>,
-@@ -217,6 +234,7 @@ impl BlurElement {
+@@ -217,6 +269,7 @@ impl BlurElement {
          output_scale: f64,
          radii: [u8; 4],
          strength: usize,
@@ -207,7 +283,7 @@ index b8a7935..3c5d972 100644
      ) -> Result<Option<Self>, R::Error> {
          if strength == 0 || geometry.size.w == 0. || geometry.size.h == 0. {
              return Ok(None);
-@@ -260,7 +278,12 @@ impl BlurElement {
+@@ -260,7 +313,12 @@ impl BlurElement {
                      transpose: false,
                  },
              ),
@@ -221,7 +297,7 @@ index b8a7935..3c5d972 100644
          ];
  
          let geometry = extended_geo.to_logical(output_scale);
-@@ -270,18 +293,19 @@ impl BlurElement {
+@@ -270,18 +328,19 @@ impl BlurElement {
          let src = geometry.size.to_buffer(output_scale, Transform::Normal);
          let params = &BLUR_PARAMS[strength.min(MAX_STEPS - 1)];
  
@@ -243,7 +319,7 @@ index b8a7935..3c5d972 100644
          state.region = region.clone();
          state.src = src;
          if dirty {
-@@ -295,7 +319,6 @@ impl BlurElement {
+@@ -295,7 +354,6 @@ impl BlurElement {
              geometry,
              extended_offset,
              scaling_shaders: BlurShaders::get(renderer),
@@ -251,7 +327,7 @@ index b8a7935..3c5d972 100644
              offset: state.offset,
              passes: state.passes,
              region: region
-@@ -463,7 +486,10 @@ where
+@@ -463,7 +521,10 @@ where
  
          if let Some(tex) = texture_ref.as_ref() {
              BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
@@ -263,6 +339,28 @@ index b8a7935..3c5d972 100644
              frame.render_texture_from_to(
                  tex,
                  src,
+diff --git a/src/backend/render/wayland/mod.rs b/src/backend/render/wayland/mod.rs
+index c2b7d4e..c764971 100644
+--- a/src/backend/render/wayland/mod.rs
++++ b/src/backend/render/wayland/mod.rs
+@@ -73,7 +73,7 @@ pub fn push_render_elements_from_surface_tree<R>(
+             let mut location = *location;
+             let kind = kind.eval(states);
+             let data = states.data_map.get::<RendererSurfaceStateUserData>();
+-            let mut blur = Ok(None);
++            let mut blur = Ok(Vec::new());
+ 
+             if let Some(data) = data {
+                 let has_view = if let Some(view) = data.lock().unwrap().view() {
+@@ -130,7 +130,7 @@ pub fn push_render_elements_from_surface_tree<R>(
+                 passed_main = true;
+             }
+ 
+-            if let Ok(Some(elem)) = blur {
++            for elem in blur.into_iter().flatten() {
+                 if let Some(push_below) = push_below.as_mut()
+                     && passed_main
+                 {
 diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
 index 7550210..722ec2f 100644
 --- a/src/shell/element/window.rs
@@ -528,3 +626,35 @@ index 7550210..722ec2f 100644
          }
      }
      #[profiling::function]
+diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
+index da54445..4a84888 100644
+--- a/src/shell/layout/floating/mod.rs
++++ b/src/shell/layout/floating/mod.rs
+@@ -472,10 +472,11 @@ impl FloatingLayout {
+         {
+             win_geo.size = size;
+         } else {
++            // A window that fits opens at the size it asks for.
+             let max_size = mapped.max_size().unwrap_or(
+                 (
+-                    min_size.w.max(output_geometry.size.w / 3 * 2),
+-                    min_size.h.max(output_geometry.size.h / 3 * 2),
++                    min_size.w.max(output_geometry.size.w),
++                    min_size.h.max(output_geometry.size.h),
+                 )
+                     .into(),
+             );
+diff --git a/src/state.rs b/src/state.rs
+index e88f00c..3d4ab04 100644
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -673,7 +673,8 @@ impl State {
+             .unwrap();
+ 
+         let clock = Clock::new();
+-        let config = Config::load(&handle, kiosk_command.is_some());
++        // Fable starts its shell as the one program of the session, and still needs keyboard shortcuts.
++        let config = Config::load(&handle, false);
+         let compositor_state = CompositorState::new::<Self>(dh);
+         let corner_radius_state = CornerRadiusState::new::<Self>(dh);
+         let data_device_state = DataDeviceState::new::<Self>(dh);
