@@ -32,7 +32,8 @@ Or for your user only, without root:
 1. Desktop: done, first version
 2. Fable Store: done, first version
 3. System packages: done, first version. Next: a package repository, so updates arrive with `pacman -Syu`
-4. An installable OS image
+4. Fable's own desktop in Rust, replacing KDE Plasma: window manager, bar, dock, Start menu, control centre, widgets and settings
+5. An installable OS image
 
 This is an early project, tested on one laptop with Plasma 6.8. Read what the scripts do before you run them.
 

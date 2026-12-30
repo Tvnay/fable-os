@@ -44,6 +44,10 @@ cp "$here/color-schemes/FableOS.colors" "$data/color-schemes/"
 cp -r "$here/icons/FableOS" "$data/icons/"
 "$here/icons/link-breeze.sh" "$data/icons/FableOS/breeze"
 
+# Terminal greeting; your own fastfetch config wins.
+install -Dm644 "$here/terminal/logo.txt" "$data/fastfetch/logos/fable"
+[ -e "$conf/fastfetch/config.jsonc" ] || install -Dm644 "$here/terminal/config.jsonc" "$conf/fastfetch/config.jsonc"
+
 # The lens that bends windows is a KWin plugin, so it is built for this machine's exact KWin.
 plug=$data/fable-os/plugins/kwin/effects/plugins/fable_lens.so
 if "$here/lens/build.sh" "$plug.new" 2>"$data/fable-os/lens-build.log"; then

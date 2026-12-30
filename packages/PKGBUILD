@@ -2,7 +2,7 @@
 pkgbase=fable-os
 pkgname=(fable-desktop fable-lens fable-store fable-os)
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
@@ -74,8 +74,11 @@ package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" brave-bin dolphin konsole systemsettings base-devel)
-    backup=(etc/xdg/mimeapps.list)
+    depends=("fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" brave-bin fish fastfetch dolphin konsole systemsettings base-devel)
+    backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
+    install -Dm644 "$_src/desktop/terminal/config.jsonc" "$pkgdir/etc/xdg/fastfetch/config.jsonc"
+    install -Dm644 "$_src/desktop/terminal/logo.txt" "$pkgdir/usr/share/fastfetch/logos/fable"
+    install -Dm644 "$startdir/fable.fish" "$pkgdir/usr/share/fish/vendor_conf.d/fable.fish"
     install -Dm644 "$startdir/first-login.desktop" "$pkgdir/etc/skel/.config/autostart/fable-desktop.desktop"
 }
