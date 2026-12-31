@@ -1,6 +1,7 @@
 import { LineEdit, ListView, ProgressIndicator, Palette } from "std-widgets.slint";
 
-export struct Row { title: string, sub: string, locked: bool }
+// kind and share are for partitions: 0 free, 1 stays, 2 new, 3 Fable OS, and its part of the disk
+export struct Row { title: string, sub: string, locked: bool, kind: int, share: float }
 
 component Label inherits Text { color: #ffffff; font-size: 13px; vertical-alignment: center; overflow: elide; }
 component Btn inherits Rectangle {
@@ -35,7 +36,15 @@ export component App inherits Window {
     preferred-width: 820px; preferred-height: 560px; min-width: 680px; min-height: 480px;
     background: #1e1e21; default-font-size: 13px;
 
-    in-out property <int> page;          // 0 language, 1 keyboard, 2 time zone, 3 Wi-Fi, 4 disk, 5 person, 6 check, 7 working, 8 done, 9 failed
+    in-out property <int> page;          // 0 language, 1 keyboard, 2 time zone, 3 Wi-Fi, 4 disk, 5 person, 6 check, 7 working, 8 done, 9 failed, 10 partitions
+    property <int> step: page == 10 ? 4 : page;
+    in-out property <bool> own;          // the person chooses the partitions
+    in property <int> piece: -1;         // what is chosen there: 0 free space, 1 a partition that is there, 2 a new one
+    in property <bool> can-shrink;
+    in-out property <string> size;
+    in property <string> size-note;
+    callback change(string);
+    callback start-over();
     in property <[Row]> rows;
     in-out property <int> picked: -1;
     in property <string> said;
@@ -62,9 +71,9 @@ export component App inherits Window {
     callback quit();
 
     property <[string]> steps: ["Language", "Keyboard", "Time zone", "Wi-Fi", "Disk", "You", "Check"];
-    property <[string]> titles: ["Welcome to Fable OS", "Your keyboard", "Where are you?", "Wi-Fi", "Where should Fable OS go?", "Who are you?", "Is everything right?", "Installing Fable OS", "Fable OS is installed", "This did not work"];
-    property <[string]> words: ["Choose your language. Apps use it; Fable's own windows speak English for now.", "Choose the layout, then try some keys in the field.", "Choose the city in your time zone.", "Optional: Fable OS installs without the internet. The new system remembers a network you join now.", "Nothing is changed until the last step.", "This is the first account. It may change the system.", "The next step changes the disk and cannot be undone.", "You can leave this window open and look around. Do not switch the computer off.", "Take the USB stick out when the screen goes dark.", ""];
-    property <bool> listed: page <= 4;
+    property <[string]> titles: ["Welcome to Fable OS", "Your keyboard", "Where are you?", "Wi-Fi", "Where should Fable OS go?", "Who are you?", "Is everything right?", "Installing Fable OS", "Fable OS is installed", "This did not work", "Choose the partitions"];
+    property <[string]> words: ["Choose your language. Apps use it; Fable's own windows speak English for now.", "Choose the layout, then try some keys in the field.", "Choose the city in your time zone.", "Optional: Fable OS installs without the internet. The new system remembers a network you join now.", "Nothing is changed until the last step.", "This is the first account. It may change the system.", "The next step changes the disk and cannot be undone.", "You can leave this window open and look around. Do not switch the computer off.", "Take the USB stick out when the screen goes dark.", "", "Nothing is changed until the last step. Select a part of the disk to see what you can do with it."];
+    property <bool> listed: page <= 4 || page == 10;
     changed page => { find.text = ""; understood = false; if page <= 2 { find.focus(); } if page == 5 { who.take-focus(); } }
     init => { Palette.color-scheme = ColorScheme.dark; find.focus(); }
 
@@ -76,9 +85,9 @@ export component App inherits Window {
                 HorizontalLayout { spacing: 10px; Image { source: @image-url("trident.svg"); width: 26px; height: 26px; colorize: #f6c64a; } Label { text: "Fable OS"; font-size: 17px; font-weight: 700; } }
                 Rectangle { height: 14px; }
                 for s[i] in root.steps: HorizontalLayout {
-                    spacing: 10px; height: 26px; opacity: i == root.page || i < root.page ? 1 : 0.6;
-                    VerticalLayout { alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: i < root.page ? #f6c64a : i == root.page ? #ffffff : #ffffff50; } }
-                    Label { text: s; font-weight: i == root.page ? 700 : 400; }
+                    spacing: 10px; height: 26px; opacity: i <= root.step ? 1 : 0.6;
+                    VerticalLayout { alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: i < root.step ? #f6c64a : i == root.step ? #ffffff : #ffffff50; } }
+                    Label { text: s; font-weight: i == root.step ? 700 : 400; }
                 }
             }
         }
@@ -93,6 +102,18 @@ export component App inherits Window {
                     if e.text == Key.UpArrow { root.pick(max(0, root.picked - 1)); return accept; }
                     reject
                 } }
+            if root.page == 10: Rectangle {
+                height: 44px; border-radius: 10px; clip: true; background: #ffffff0d;
+                HorizontalLayout { spacing: 2px;
+                    for r[i] in root.rows: Rectangle {
+                        horizontal-stretch: max(0.02, r.share); preferred-width: 0px; min-width: 6px; clip: true;
+                        background: r.kind == 0 ? #ffffff1c : r.kind == 1 ? #5b6b8c : r.kind == 2 ? #7d5a2a : #a04ba6;
+                        border-width: i == root.picked ? 2px : 0px; border-color: #ffffff;
+                        Label { x: 8px; width: parent.width - 12px; height: 100%; text: r.title; font-size: 12px; visible: parent.width > 50px; }
+                        TouchArea { clicked => { root.pick(i); } }
+                    }
+                }
+            }
             if root.listed: Rectangle {
                 vertical-stretch: 1; background: #ffffff0d; border-radius: 12px; clip: true;
                 list := ListView {
@@ -105,7 +126,7 @@ export component App inherits Window {
                             Label { text: r.title; font-weight: r.sub == "" ? 400 : 600; }
                             if r.sub != "": Label { text: r.sub; font-size: 12px; color: i == root.picked ? #ffffff : #c0c0c9; }
                         }
-                        t := TouchArea { clicked => { root.pick(i); } double-clicked => { root.pick(i); root.next(); } }
+                        t := TouchArea { clicked => { root.pick(i); } double-clicked => { root.pick(i); if root.page != 10 { root.next(); } } }
                     }
                 }
                 if root.rows.length == 0: Label { text: root.page == 3 ? "No networks found" : root.page == 4 ? "No disk found that Fable OS can use" : "Nothing found"; color: #c0c0c9; }
@@ -115,6 +136,19 @@ export component App inherits Window {
             if root.page == 3 || root.page == 4: HorizontalLayout { alignment: start; spacing: 10px;
                 if root.page == 3: Btn { text: root.busy ? "Joining…" : "Join"; enabled: root.picked >= 0 && !root.busy; clicked => { root.join(); } }
                 Btn { text: "Look again"; enabled: !root.busy; clicked => { root.look-again(); } }
+            }
+            if root.page == 10: HorizontalLayout { spacing: 10px; height: 32px;
+                if root.piece == 0 || root.can-shrink: Label { text: "Size in GB"; }
+                if root.piece == 0 || root.can-shrink: LineEdit { width: 90px; text <=> root.size; accessible-label: "Size in GB"; }
+                Label { text: root.piece < 0 ? "" : root.size-note; color: #c0c0c9; horizontal-stretch: 1; }
+            }
+            if root.page == 10: HorizontalLayout { alignment: start; spacing: 10px;
+                if root.piece == 0: Btn { text: "Put Fable OS here"; clicked => { root.change("fable"); } }
+                if root.piece == 0: Btn { text: "Add Storage"; clicked => { root.change("storage"); } }
+                if root.piece == 1 && root.can-shrink: Btn { text: "Change Size"; clicked => { root.change("smaller"); } }
+                if root.piece == 1: Btn { text: "Replace with Fable OS"; clicked => { root.change("fable"); } }
+                if root.piece >= 1: Btn { text: root.piece == 1 ? "Delete" : "Remove"; clicked => { root.change("remove"); } }
+                Btn { text: "Start Over"; enabled: !root.busy; clicked => { root.start-over(); } }
             }
             if root.page == 5: Rectangle { height: 6px; }
             VerticalLayout {
@@ -132,12 +166,12 @@ export component App inherits Window {
             if root.page == 6 && root.erases: HorizontalLayout { spacing: 10px; height: 26px;
                 VerticalLayout { alignment: center; Rectangle {
                     width: 20px; height: 20px; border-radius: 6px; background: root.understood ? #a04ba6 : #ffffff24; border-width: cf.has-focus ? 2px : 1px; border-color: cf.has-focus ? #ffffff : #ffffff60;
-                    accessible-role: checkbox; accessible-label: "I understand that everything on this disk is erased"; accessible-checkable: true; accessible-checked: root.understood; accessible-action-default => { root.understood = !root.understood; }
+                    accessible-role: checkbox; accessible-label: root.own ? "I understand that the deleted partitions and their files are lost" : "I understand that everything on this disk is erased"; accessible-checkable: true; accessible-checked: root.understood; accessible-action-default => { root.understood = !root.understood; }
                     if root.understood: Path { width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24; commands: "M4 13L10 19L21 5"; stroke: #ffffff; stroke-width: 2px; }
                     cf := FocusScope { key-pressed(e) => { if e.text == " " { root.understood = !root.understood; return accept; } reject } }
                     TouchArea { clicked => { root.understood = !root.understood; } }
                 } }
-                Label { text: "I understand that everything on this disk is erased"; font-weight: 600; TouchArea { clicked => { root.understood = !root.understood; } } }
+                Label { text: root.own ? "I understand that the deleted partitions and their files are lost" : "I understand that everything on this disk is erased"; font-weight: 600; TouchArea { clicked => { root.understood = !root.understood; } } }
             }
             if root.page == 7: VerticalLayout { spacing: 12px; Rectangle { height: 20px; }
                 Rectangle { height: 8px; border-radius: 4px; background: #ffffff24; clip: true; accessible-role: progress-indicator; accessible-label: root.said; accessible-value: round(root.done * 100) + "%";
@@ -148,10 +182,10 @@ export component App inherits Window {
             if !root.listed: Rectangle { vertical-stretch: 1; }
             HorizontalLayout {
                 spacing: 10px; height: 34px;
-                Text { horizontal-stretch: 1; text: root.page < 7 ? (root.said != "" ? root.said : root.joined) : ""; color: root.said != "" ? #ffb0a8 : #a9e5b4; wrap: word-wrap; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
-                if root.page > 0 && root.page < 7: Btn { text: "Back"; clicked => { root.back(); } }
-                if root.page < 6: Btn { text: root.page == 3 && root.joined == "" ? "Skip" : "Continue"; strong: true; enabled: !root.busy && (root.page == 3 || root.page == 5 || root.picked >= 0); clicked => { root.next(); } }
-                if root.page == 6: Btn { text: root.erases ? "Erase and Install" : "Install"; strong: true; enabled: !root.erases || root.understood; clicked => { root.next(); } }
+                Text { horizontal-stretch: 1; text: root.page < 7 || root.page == 10 ? (root.said != "" ? root.said : root.joined) : ""; color: root.said != "" ? #ffb0a8 : #a9e5b4; wrap: word-wrap; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
+                if (root.page > 0 && root.page < 7) || root.page == 10: Btn { text: "Back"; enabled: root.page != 10 || !root.busy; clicked => { root.back(); } }
+                if root.page < 6 || root.page == 10: Btn { text: root.page == 3 && root.joined == "" ? "Skip" : "Continue"; strong: true; enabled: !root.busy && (root.page == 3 || root.page == 5 || root.page == 10 || root.picked >= 0); clicked => { root.next(); } }
+                if root.page == 6: Btn { text: root.erases ? (root.own ? "Delete and Install" : "Erase and Install") : "Install"; strong: true; enabled: !root.erases || root.understood; clicked => { root.next(); } }
                 if root.page == 9: Btn { text: "Start again"; clicked => { root.back(); } }
                 if root.page == 8 || root.page == 9: Btn { text: "Look around"; clicked => { root.quit(); } }
                 if root.page == 8: Btn { text: "Restart"; strong: true; clicked => { root.restart(); } }

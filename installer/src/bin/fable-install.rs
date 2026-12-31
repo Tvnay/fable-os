@@ -1,10 +1,10 @@
 //! Puts Fable OS on a disk. The live system starts it as root; it reads the plan from its input and says how far it is:
-//! "42 Copying the system", and at the end "done" or "failed …".
+//! "42 Copying the system", and at the end "done" or "failed …". For {"look": "/dev/sda"} it only says how small the partitions there can get.
 #[allow(dead_code)] // the window uses the rest
 #[path = "../plan.rs"]
 mod plan;
 
-use plan::{Disk, Plan, output};
+use plan::{Disk, Old, Part, Plan, Use, output};
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
@@ -20,8 +20,15 @@ const FROM: &str = "/run/archiso/airootfs";
 
 fn main() {
     let mut t = String::new();
-    let end = std::io::stdin().read_to_string(&mut t).map_err(|e| e.to_string()).and_then(|_| Plan::read(&t)).and_then(|p| {
+    let end = std::io::stdin().read_to_string(&mut t).map_err(|e| e.to_string()).and_then(|_| {
         if unsafe { libc::getuid() } != 0 { return Err("This has to run as root".into()) }
+        if let Some(path) = serde_json::from_str::<serde_json::Value>(&t).ok().and_then(|v| v["look"].as_str().map(String::from)) {
+            for o in plan::disks().iter().filter(|d| d.path == path).flat_map(|d| &d.parts).filter(|o| o.shrinks()) {
+                match least(o) { Ok(n) => println!("least {} {n}", o.path), Err(e) => eprintln!("{}: {e}", o.path) }
+            }
+            return Ok(());
+        }
+        let p = Plan::read(&t)?;
         // An installed system has no copy of itself to install, so this cannot erase anything there.
         if !Path::new(FROM).join("usr").is_dir() { return Err("This only works in the live system on the USB stick".into()) }
         p.check()?;
@@ -57,8 +64,112 @@ const WHOLE: &str = "label: gpt\nsize=1MiB, type=21686148-6449-6E6F-744E-6565644
 fn beside(d: &Disk) -> String { format!("start={}, size={}, type=0FC63DAF-8483-4772-8E79-3D69D8477DE4, name=Fable\n", d.gap.0, d.gap.1) }
 fn partitions(disk: &str) -> Vec<String> { output("lsblk", &["-nrpo", "NAME,TYPE", disk]).lines().filter_map(|l| l.strip_suffix(" part")).map(String::from).collect() }
 
+/// Where a file system is opened for a moment to measure it or make it smaller.
+const PEEK: &str = "/run/fable-peek";
+fn opened<T>(o: &Old, how: &str, f: impl FnOnce() -> Res<T>) -> Res<T> {
+    fs::create_dir_all(PEEK).map_err(|e| e.to_string())?;
+    run("mount", &["-t", "btrfs", "-o", how, &o.path, PEEK])?;
+    let r = f();
+    run("umount", &[PEEK])?;
+    r
+}
+/// The number behind these words in what a program says.
+fn number(text: &str, words: &str) -> Res<u64> {
+    text.split_once(words).and_then(|t| t.1.split_whitespace().next()).and_then(|n| n.parse().ok()).ok_or(format!("{words}: no number"))
+}
+/// A btrfs over several disks cannot be cut on one of them. Gives the number btrfs has for this partition.
+fn btrfs_id(o: &Old) -> Res<String> {
+    let t = output("btrfs", &["filesystem", "show", &o.path]);
+    if number(&t, "Total devices")? != 1 { return Err(format!("{} spans several disks", o.title)) }
+    Ok(number(&t, "devid")?.to_string())
+}
+/// How small a partition can get, in bytes, with some room left to work in.
+fn least(o: &Old) -> Res<u64> {
+    let n = match o.fs.as_str() {
+        "ntfs" => number(&output("ntfsresize", &["--info", "--no-progress-bar", &o.path]), "You might resize at")?,
+        "ext4" => number(&output("resize2fs", &["-P", &o.path]), "minimum size of the filesystem:")? * number(&output("dumpe2fs", &["-h", &o.path]), "Block size:")?,
+        _ => { let id = btrfs_id(o)?; opened(o, "ro,rescue=nologreplay", || output("btrfs", &["inspect-internal", "min-dev-size", "--id", &id, PEEK]).split_whitespace().next().and_then(|n| n.parse().ok()).ok_or("no size".into()))? }
+    };
+    Ok(((n + n / 10 + (1 << 30)).div_ceil(plan::MB) * plan::MB).min(o.size))
+}
+/// Makes the file system smaller. It refuses by itself when the files would not fit or Windows only sleeps, and then nothing has changed.
+fn shrink(o: &Old, size: u64) -> Res {
+    match o.fs.as_str() {
+        "ntfs" => feed("ntfsresize", &["--no-progress-bar", "--size", &size.to_string(), &o.path], "y\n").map_err(|e| format!("{} could not be made smaller. If it is Windows, start it, choose Shut down while holding Shift, and try again. ({e})", o.title)),
+        "ext4" => {
+            // It has to be checked first; 1 means it repaired something.
+            let s = Command::new("e2fsck").args(["-f", "-p", &o.path]).stdout(Stdio::null()).status().map_err(|e| e.to_string())?;
+            if !matches!(s.code(), Some(0 | 1)) { return Err(format!("{} has errors that need repair first", o.title)) }
+            run("resize2fs", &[&o.path, &format!("{}K", size / 1024)])
+        }
+        "btrfs" => { let id = btrfs_id(o)?; opened(o, "rw", || run("btrfs", &["filesystem", "resize", &format!("{id}:{size}"), PEEK])) }
+        f => Err(format!("{f} cannot be made smaller")),
+    }
+}
+
+fn numbered(disk: &str, n: usize) -> String { format!("{disk}{}{n}", if disk.ends_with(|c: char| c.is_ascii_digit()) { "p" } else { "" }) }
+/// The new table in the words of sfdisk: what stays is taken from the old table word for word, except its size. Also the names of the new partitions.
+fn script(d: &Disk, dump: &str, table: &[Part]) -> Res<(String, Vec<(Use, String)>)> {
+    let old = |l: &str| l.split_once(" : ").map(|x| x.0.trim().to_owned());
+    let keeps: Vec<(&str, u64)> = table.iter().filter_map(|p| match &p.what { Use::Keep(path) => Some((path.as_str(), p.size)), _ => None }).collect();
+    let (mut t, mut used, mut new) = (String::new(), vec![], vec![]);
+    if keeps.is_empty() { t += "label: gpt\n" } else {
+        for l in dump.lines() {
+            let Some(name) = old(l) else { t += l; t += "\n"; continue };
+            let Some(&(_, size)) = keeps.iter().find(|k| k.0 == name) else { continue };
+            let (a, b) = l.split_once("size=").ok_or("The table of the disk is unreadable")?;
+            let (_, b) = b.split_once(',').ok_or("The table of the disk is unreadable")?;
+            t += &format!("{a}size={},{b}\n", size / d.sector);
+            used.push(name);
+        }
+        if used.len() != keeps.len() { return Err("The disk has changed. Choose it again.".into()) }
+    }
+    for p in table {
+        let (kind, name) = match p.what { Use::Keep(_) => continue, Use::System => ("0FC63DAF-8483-4772-8E79-3D69D8477DE4", "Fable"), Use::Boot => ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "EFI"), Use::Storage => ("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "Storage") };
+        let path = (1..).map(|n| numbered(&d.path, n)).find(|n| !used.contains(n)).unwrap_or_default();
+        t += &format!("{path} : start={}, size={}, type={kind}, name={name}\n", p.start / d.sector, p.size / d.sector);
+        used.push(path.clone());
+        new.push((p.what.clone(), path));
+    }
+    Ok((t, new))
+}
+/// Changes the disk to the table the person put together. File systems shrink first: when one refuses, the table is still the old one.
+fn rebuild(p: &Plan, d: &Disk) -> Res<(String, String)> {
+    let dump = output("sfdisk", &["-d", &d.path]);
+    eprintln!("The table before:\n{dump}");
+    let (text, new) = script(d, &dump, &p.table)?;
+    let stays = |o: &Old| p.table.iter().find(|x| x.what == Use::Keep(o.path.clone()));
+    for o in &d.parts {
+        if let Some(x) = stays(o).filter(|x| x.size < o.size) {
+            say(1, &format!("Making {} smaller. This can take a while.", o.title));
+            shrink(o, x.size)?;
+        }
+    }
+    say(3, "Preparing the disk");
+    for o in d.parts.iter().filter(|o| stays(o).is_none()) { run("wipefs", &["-af", &o.path])? }
+    // sfdisk takes every partition in the text for a new one, so it must not clean any of them.
+    if d.parts.iter().any(|o| stays(o).is_some()) { feed("sfdisk", &["--no-reread", "--wipe", "never", "--wipe-partitions", "never", &d.path], &text)? } else { run("wipefs", &["-af", &d.path])?; feed("sfdisk", &["--wipe", "always", "--wipe-partitions", "never", &d.path], &text)? }
+    let _ = run("partprobe", &[&d.path]).or_else(|_| run("blockdev", &["--rereadpt", &d.path]));
+    run("udevadm", &["settle"])?;
+    let (mut boot, mut system) = (d.boot(&p.table), None);
+    for (what, path) in new {
+        // The right one, and not what Linux still remembers of the old table.
+        let size = output("lsblk", &["-bdno", "SIZE", &path]).trim().parse::<u64>().ok();
+        if size.is_none() || size != p.table.iter().find(|x| x.what == what && Some(x.size) == size).map(|x| x.size) { return Err("The new partitions did not appear. Restart the computer and try again.".into()) }
+        run("wipefs", &["-af", &path])?;
+        match what {
+            Use::Boot => { run("mkfs.fat", &["-F", "32", "-n", "EFI", &path])?; boot = Some(path) }
+            Use::Storage => run("mkfs.exfat", &["-L", "Storage", &path])?,
+            Use::System => system = Some(path),
+            Use::Keep(_) => {}
+        }
+    }
+    Ok((boot.ok_or("No partition to start from")?, system.ok_or("No partition for Fable OS")?))
+}
+
 /// Makes the partitions. Gives the one to start from and the one for the system.
 fn divide(p: &Plan, d: &Disk) -> Res<(String, String)> {
+    if !p.table.is_empty() { return rebuild(p, d) }
     let before = partitions(&d.path);
     if p.beside {
         feed("sfdisk", &["--append", "--no-reread", "--wipe-partitions", "always", &d.path], &beside(d))?;
@@ -146,11 +257,12 @@ fn install(p: &Plan) -> Res {
     say(94, "Installing the boot menu");
     let new = Path::new("/sys/firmware/efi").exists();
     if new { inside(&["grub-install", "--target=x86_64-efi", "--efi-directory=/efi", "--bootloader-id=Fable"])? }
-    if !p.beside {
+    let whole = !p.beside && p.table.is_empty();
+    if whole || p.table.iter().any(|x| x.what == Use::Boot) {
         // The place every computer looks at, so the disk also starts in another one.
         inside(&["grub-install", "--target=x86_64-efi", "--efi-directory=/efi", "--removable", "--no-nvram"])?;
-        inside(&["grub-install", "--target=i386-pc", &p.disk])?;
     }
+    if whole { inside(&["grub-install", "--target=i386-pc", &p.disk])? }
     // The stick holds a start file for Macs, which would stay in the menu as "Mac OS X".
     let from = output("findmnt", &["-no", "SOURCE", "/run/archiso/bootmnt"]);
     let stick = output("lsblk", &["-nrspo", "NAME,TYPE", from.trim()]).lines().find_map(|l| l.strip_suffix(" disk").map(partitions)).unwrap_or_default();
@@ -205,6 +317,36 @@ mod tests {
         feed("sfdisk", &["--append", "--no-reread", path], &beside(&Disk { gap: (2_099_200, 4_194_304), ..Default::default() })).unwrap();
         let new = list(path);
         assert!(new.contains(first) && new.contains("start=     2099200, size=     4194304"), "{new}");
+        fs::remove_file(&f).unwrap();
+    }
+    /// Also on a file: Windows gets smaller, one partition goes, two new ones come, and what stays keeps its contents and identity.
+    #[test] fn rewrites_a_table() {
+        let f = std::env::temp_dir().join(format!("fable-table-{}", std::process::id()));
+        let path = f.to_str().unwrap();
+        fs::File::create(&f).unwrap().set_len(60 << 30).unwrap();
+        let mb = plan::MB;
+        feed("sfdisk", &[path], "label: gpt\nstart=1MiB, size=300MiB, type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B, name=\"EFI, old\"\nstart=301MiB, size=30GiB, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7, name=\"Basic data\", attrs=\"GUID:63\"\nstart=40GiB, size=1GiB\n").unwrap();
+        let dump = output("sfdisk", &["-d", path]);
+        let names: Vec<String> = dump.lines().filter_map(|l| Some(l.split_once(" : ")?.0.trim().to_owned())).collect();
+        assert_eq!(names, [1, 2, 3].map(|n| numbered(path, n)));
+        // Something at the start of the partition that stays, which sfdisk would clean away if it were allowed to.
+        let mark = |at: u64| { use std::os::unix::fs::FileExt; let mut b = [0; 8]; fs::File::open(&f).unwrap().read_exact_at(&mut b, at).unwrap(); b };
+        { use std::os::unix::fs::FileExt; fs::OpenOptions::new().write(true).open(&f).unwrap().write_all_at(b"\xebR\x90NTFS ", 301 * mb).unwrap(); }
+        let d = Disk { path: path.into(), size: 60 << 30, sector: 512, gpt: true, ..Default::default() };
+        let part = |start, size, what| Part { start: start * mb, size: size * mb, what };
+        let table = [part(1, 300, Use::Keep(names[0].clone())), part(301, 10240, Use::Keep(names[1].clone())), part(10541, 5000, Use::Storage), part(20480, 30000, Use::System)];
+        let (text, new) = script(&d, &dump, &table).unwrap();
+        assert_eq!(new, [(Use::Storage, numbered(path, 3)), (Use::System, numbered(path, 4))]);
+        feed("sfdisk", &["--no-reread", "--wipe", "never", "--wipe-partitions", "never", path], &text).unwrap();
+        let after = output("sfdisk", &["-d", path]);
+        let line = |t: &str, n: usize| t.lines().find(|l| l.starts_with(&format!("{} :", names[n]))).unwrap().to_owned();
+        assert_eq!(line(&after, 0), line(&dump, 0));
+        assert_eq!(line(&after, 1), line(&dump, 1).replace(&format!("size={:>12}", 30u64 << 21), &format!("size={:>12}", 10u64 << 21)));
+        assert!(after.contains("name=\"Storage\"") && after.contains(&format!("size={:>12}", 30000 * 2048)), "{after}");
+        assert_eq!(&mark(301 * mb), b"\xebR\x90NTFS ");
+        assert!(script(&d, &dump, &[part(1, 300, Use::Keep("/dev/sdz9".into()))]).is_err());
+        assert_eq!((numbered("/dev/sda", 2), numbered("/dev/nvme0n1", 2)), ("/dev/sda2".into(), "/dev/nvme0n1p2".into()));
+        assert_eq!(number("You might resize at 123 bytes or", "You might resize at"), Ok(123));
         fs::remove_file(&f).unwrap();
     }
 }

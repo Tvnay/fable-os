@@ -79,7 +79,8 @@ impl State {
 }
 
 /// Arch ships its catalogue icons as JPEG XL, which Slint cannot read.
-fn jxl(path: &str) -> Option<Image> {
+fn jxl(path: &str) -> Option<Image> { pixels(path).map(Image::from_rgba8) }
+fn pixels(path: &str) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
     let render = jxl_oxide::JxlImage::builder().open(path).ok()?.render_frame(0).ok()?;
     let mut s = render.stream();
     let (w, h, n) = (s.width(), s.height(), s.channels() as usize);
@@ -89,7 +90,46 @@ fn jxl(path: &str) -> Option<Image> {
     for (to, p) in out.make_mut_slice().iter_mut().zip(raw.chunks_exact(n)) {
         *to = match p { [r, g, b, a, ..] => [*r, *g, *b, *a], [r, g, b] => [*r, *g, *b, 255], [v, a] => [*v, *v, *v, *a], _ => [p[0], p[0], p[0], 255] }.into();
     }
-    Some(Image::from_rgba8(out))
+    Some(out)
+}
+/// The icon as a file the launcher can read: PNG and SVG stay as they are, JPEG XL is kept as PNG.
+fn plain_icon(path: &str) -> Option<String> {
+    if !path.ends_with(".jxl") { return Some(path.into()).filter(|p: &String| !p.is_empty()) }
+    let to = index::cache().join("icons").join(std::path::Path::new(path).with_extension("png").file_name()?);
+    if !to.exists() {
+        let px = pixels(path)?;
+        std::fs::create_dir_all(to.parent()?).ok()?;
+        // Under another name first, so that nobody reads half a picture.
+        let part = to.with_extension(std::process::id().to_string());
+        let mut e = png::Encoder::new(std::fs::File::create(&part).ok()?, px.width(), px.height());
+        e.set_color(png::ColorType::Rgba);
+        e.write_header().ok()?.write_image_data(px.as_bytes()).ok()?;
+        std::fs::rename(part, &to).ok()?;
+    }
+    Some(to.display().to_string())
+}
+
+/// Apps the launcher offers for these words: not installed yet, and things people open. A package that is no app only counts by its full name.
+fn offers(x: &Index, words: &str, installed: &HashMap<String, String>) -> Vec<usize> {
+    let name = words.trim().to_lowercase().replace(' ', "-");
+    let hits: Vec<usize> = x.search(words, 80).into_iter().filter(|&i| !x.app(i).sources().any(|s| installed.contains_key(s.id))).collect();
+    let mut good: Vec<usize> = hits.iter().copied().filter(|&i| x.app(i).is_app() || x.app(i).sources().any(|s| index::parent(s.id) == name)).collect();
+    if good.is_empty() { good = hits }
+    good.truncate(6);
+    good
+}
+fn find(words: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let x = match Index::load() {
+        Ok(x) => x,
+        Err(_) => { let _ = index::refresh_aur(); index::build()?; Index::load()? }
+    };
+    for i in offers(&x, words, &ops::installed()) {
+        let e = x.app(i);
+        let Some(s) = e.sources().next() else { continue };
+        let own = index::TRENDING.iter().find(|t| t.1 == e.title).map(|t| format!("/usr/share/fable-os/store/{}.png", t.0));
+        println!("{}\t{}\t{}\t{}\t{}", s.kind.letter(), s.id, e.title, e.summary, own.or_else(|| plain_icon(e.icon)).unwrap_or_default());
+    }
+    Ok(())
 }
 
 /// Rows are made only when the list scrolls to them, so 1,000 installed packages cost nothing until seen.
@@ -240,6 +280,15 @@ impl Ctx {
         self.job(format!("Building {title}…"), format!("{title} is installed"), format!("Could not install {title}"), move |l| aur::install(&plan, &id, l), |c, ok| if ok { c.ui.set_page(1); c.check_updates() });
     }
     fn open(self: &Rc<Self>, i: usize) { self.show_app(i); self.ui.set_page(1) }
+    /// Opens the page of an app with this source chosen.
+    fn show_source(self: &Rc<Self>, kind: Kind, id: &str) -> bool {
+        let x = self.s.borrow().index.clone();
+        let Some((i, _)) = x.find(kind, id) else { return false };
+        let k = x.app(i).sources().position(|s| s.kind == kind && s.id == id).unwrap_or(0);
+        self.s.borrow_mut().picked.insert(i, k);
+        self.open(i);
+        true
+    }
     fn ask(&self, text: String, yes: &str, what: Ask) { self.s.borrow_mut().ask = Some(what); self.ui.set_ask_yes(yes.into()); self.ui.set_ask(text.into()) }
     fn remove(self: &Rc<Self>, app: i32) {
         let Some(i) = self.entry(app) else { return };
@@ -286,8 +335,9 @@ impl Ctx {
             let ok = std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("--index").status()).is_ok_and(|s| s.success());
             let new = if ok { Index::load().ok() } else { None };
             on_ui(move |c| {
+                let open = { let s = c.s.borrow(); s.open.map(|i| { let src = s.source(i); (src.kind, src.id.to_string()) }) };
                 { let mut s = c.s.borrow_mut(); s.preparing = false; if let Some(x) = new.filter(|x| x.len() > 0) { s.index = Arc::new(x); s.picked.clear(); s.icons.clear(); s.open = None; } }
-                if c.ui.get_page() > 0 && !c.ui.get_busy() { c.ui.set_page(0) }
+                if !c.ui.get_busy() && c.ui.get_page() > 0 && !open.is_some_and(|(kind, id)| c.show_source(kind, &id)) { c.ui.set_page(0) }
                 c.show_list(true);
                 c.check_updates();
             });
@@ -295,7 +345,7 @@ impl Ctx {
     }
 }
 
-fn window(updates: bool) -> Result<(), slint::PlatformError> {
+fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-store")?;
     colours(&ui, theme::current());
@@ -326,6 +376,7 @@ fn window(updates: bool) -> Result<(), slint::PlatformError> {
     });
     if updates { ctx.ui.set_tab(2) }
     ctx.show_list(false);
+    if let Some((kind, id)) = show && !ctx.show_source(kind, id) { ctx.ui.set_status(format!("{id} is not in the catalogue any more").into()) }
     if index::is_fresh() && !index::aur_is_old() { ctx.check_updates() } else { ctx.prepare() }
     ui.invoke_focus_search();
     ui.run()?;
@@ -349,13 +400,24 @@ fn main() {
             }
             Err(_) => { eprintln!("Run `fable-store --index` first"); std::process::exit(1) }
         },
-        None | Some("updates") => if let Err(e) = window(!args.is_empty()) { eprintln!("Could not open the window: {e}"); std::process::exit(1) },
-        Some(_) => { eprintln!("Usage: fable-store [updates | search WORDS | --index]"); std::process::exit(2) }
+        // For the launcher: apps that could be installed, one per line.
+        Some("find") => if let Err(e) = find(&args[1..].join(" ")) { eprintln!("{e}"); std::process::exit(1) },
+        None | Some("updates" | "show") => if let Err(e) = window(args.first().is_some_and(|a| a == "updates"), args.get(1).zip(args.get(2)).map(|(k, id)| (Kind::of(k), id.as_str()))) { eprintln!("Could not open the window: {e}"); std::process::exit(1) },
+        Some(_) => { eprintln!("Usage: fable-store [updates | show r|f|a NAME | find WORDS | search WORDS | --index]"); std::process::exit(2) }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test] fn offers_what_is_not_there() {
+        let line = |name: &str, title: &str, cats: &str| format!("{name}|{}|\t{title}\t\t\t{cats}\tr\x1f{name}\x1f1\x1fextra\x1f0\x1f0\x1f0\x1f0\x1f{name}\n", title.to_lowercase());
+        let x = super::Index::new(format!("sig\n{}{}{}{}", line("firefox", "Firefox", ";Network;"), line("firefox-dev", "Firefox Developer Edition", ";Network;"), line("firefox-i18n-de", "firefox-i18n-de", ""), line("firefly-bin", "firefly-bin", "")));
+        let names = |q: &str, has: &str| super::offers(&x, q, &[(has.to_string(), String::new())].into()).into_iter().map(|i| x.app(i).title).collect::<Vec<_>>();
+        assert_eq!(names("firef", ""), ["Firefox", "Firefox Developer Edition"]);
+        assert_eq!(names("firefox", "firefox"), ["Firefox Developer Edition"]);
+        assert_eq!(names("firefly", ""), ["firefly-bin"]);
+        assert_eq!(names("i18n", ""), ["firefox-i18n-de"], "nothing better");
+    }
     #[test] fn reads_arch_icons() {
         let Some(icon) = std::fs::read_dir("/usr/share/swcatalog/icons/archlinux-arch-extra/64x64").into_iter().flatten().flatten().find(|f| f.path().extension().is_some_and(|e| e == "jxl")) else { return };
         assert_eq!(super::jxl(icon.path().to_str().unwrap()).unwrap().size(), (64, 64).into());

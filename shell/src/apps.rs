@@ -85,6 +85,39 @@ fn start(c: &mut Command, cmd: &str) {
     }
 }
 
+/// Opens something with a program of ours. The words are never read by a shell.
+pub fn open(args: &[&str]) {
+    start(Command::new(args[0]).args(&args[1..]), args[0])
+}
+/// Where the browser looks for these words.
+pub fn web(words: &str) -> String {
+    let safe: String = words.trim().bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    format!("https://search.brave.com/search?q={safe}")
+}
+
+/// An app Fable Store could install: where it comes from ("r", "f" or "a"), its name there, and how it looks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offer {
+    pub from: String,
+    pub id: String,
+    pub name: String,
+    pub about: String,
+    pub icon: String,
+}
+/// Asks Fable Store in a process of its own, because its catalogue is larger than this whole program.
+pub fn offers(words: &str) -> Vec<Offer> {
+    let out = Command::new("fable-store").args(["find", words]).stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    read_offers(&out)
+}
+fn read_offers(text: &str) -> Vec<Offer> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t').map(String::from);
+            Some(Offer { from: f.next()?, id: f.next()?, name: f.next()?, about: f.next()?, icon: f.next()? })
+        })
+        .collect()
+}
+
 /// The name systemd gives an app that runs: "app-fable-ID-NUMBER.scope", where the ID may hold no "-".
 fn unit(id: &str) -> String {
     let id: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"_.:".contains(&b) { (b as char).to_string() } else { format!("\\x{b:02x}") }).collect();
@@ -267,6 +300,15 @@ mod tests {
     #[test]
     fn names_a_running_app() {
         assert!(unit("brave-browser").starts_with("--unit=app-fable-brave\\x2dbrowser-") && unit("org.a.B").starts_with("--unit=app-fable-org.a.B-"));
+    }
+    #[test]
+    fn words_for_the_web() {
+        assert_eq!(web(" c++ & é "), "https://search.brave.com/search?q=c%2B%2B%20%26%20%C3%A9");
+    }
+    #[test]
+    fn store_answers() {
+        let o = read_offers("r\tgimp\tGIMP\tEdit images\t/x.png\nbroken line\nf\torg.x\tX\t\t\n");
+        assert_eq!((o.len(), o[0].id.as_str(), o[1].icon.as_str()), (2, "gimp", ""));
     }
     #[test]
     fn desktop_files() {

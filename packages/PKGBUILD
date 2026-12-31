@@ -2,7 +2,7 @@
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
 pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps)
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
@@ -123,6 +123,7 @@ package_fable-store() {
     optdepends=('base-devel: build AUR packages')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-store" "$pkgdir/usr/bin/fable-store"
     install -Dm644 "$_src/store/fable-store.desktop" "$pkgdir/usr/share/applications/fable-store.desktop"
+    install -Dm644 -t "$pkgdir/usr/share/fable-os/store" "$_src"/store/ui/crafts/*.png
     install -Dm644 "$_src/store/ui/store.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-store.svg"
 }
 
@@ -233,7 +234,7 @@ package_fable-release() {
 package_fable-live() {
     pkgdesc='Installer of Fable OS and what the live system needs. The installer removes it from the system it installs'
     license=(GPL-3.0-only)
-    depends=("fable-release=$pkgver" arch-install-scripts mkinitcpio-archiso dosfstools networkmanager kbd fontconfig libgcc glibc)
+    depends=("fable-release=$pkgver" arch-install-scripts mkinitcpio-archiso dosfstools exfatprogs e2fsprogs btrfs-progs ntfsprogs networkmanager kbd fontconfig libgcc glibc)
     local t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-setup"
     install -Dm755 -t "$pkgdir/usr/lib/fable-os" "$t/fable-install"

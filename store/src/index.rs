@@ -12,6 +12,10 @@ type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind { Repo, Flat, Aur }
+impl Kind {
+    pub fn of(letter: &str) -> Kind { match letter { "r" => Kind::Repo, "f" => Kind::Flat, _ => Kind::Aur } }
+    pub fn letter(self) -> &'static str { match self { Kind::Repo => "r", Kind::Flat => "f", Kind::Aur => "a" } }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Source<'a> {
@@ -41,7 +45,7 @@ impl<'a> App<'a> {
             let mut f = s.split('\x1f');
             let mut n = || f.next().unwrap_or("");
             Source {
-                kind: match n() { "r" => Kind::Repo, "f" => Kind::Flat, _ => Kind::Aur },
+                kind: Kind::of(n()),
                 id: n(), version: n(), origin: n(), votes: n().parse().unwrap_or(0), modified: n().parse().unwrap_or(0),
                 first: n().parse().unwrap_or(0), outdated: n() == "1", base: n(),
             }
@@ -54,7 +58,7 @@ impl<'a> App<'a> {
 pub struct Index { text: String, lines: Vec<(u32, u32)> }
 
 impl Index {
-    fn new(text: String) -> Index {
+    pub fn new(text: String) -> Index {
         let mut lines = Vec::new();
         let mut at = text.find('\n').map_or(text.len(), |i| i + 1); // the first line is the signature
         while at < text.len() {
@@ -241,7 +245,7 @@ pub const TRENDING: &[(&str, &str, &str, &str)] = &[
     ("craft-anything", "Craft Anything", "Study how software works and build your own", ";Development;"),
 ];
 /// The repository package an AUR name belongs to: only `-bin` and `-git` builds of it. Anything else stays a separate result.
-fn parent(name: &str) -> &str { name.strip_suffix("-bin").or_else(|| name.strip_suffix("-git")).unwrap_or(name) }
+pub fn parent(name: &str) -> &str { name.strip_suffix("-bin").or_else(|| name.strip_suffix("-git")).unwrap_or(name) }
 
 pub fn build() -> Res<()> {
     fs::create_dir_all(cache())?;

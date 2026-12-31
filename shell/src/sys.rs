@@ -75,6 +75,8 @@ pub enum Msg {
     Note(Note),
     NoteGone(u32),
     Weather(Weather),
+    /// What Fable Store has for the words typed in the Start menu.
+    Offers(Vec<crate::apps::Offer>),
     /// `fable-shell <words>` run by a keyboard shortcut.
     Command(String),
 }

@@ -1155,6 +1155,7 @@ dependencies = [
  "flate2",
  "jxl-oxide",
  "libc",
+ "png",
  "quick-xml 0.43.0",
  "serde",
  "serde_json",

@@ -1,6 +1,6 @@
 //! What each panel looks like and what can be clicked in it. No Wayland in here.
 use crate::{
-    apps::{App, Apps},
+    apps::{App, Apps, Offer},
     draw::{Art, At, Look, Painter, Rect, Scene, Wave},
     sys::{Media, Mode, Note, Now, Sound, Status, Weather},
 };
@@ -59,6 +59,10 @@ pub enum Act {
     Island,
     AllApps(bool),
     Launch(String),
+    /// Shows an app that is not installed in Fable Store: where it comes from and its name there.
+    Get(String, String),
+    /// Looks for the typed words on the web.
+    Web,
     /// Dock click: start, bring forward, or minimise.
     Task(String),
     Pin(bool, String),
@@ -174,6 +178,9 @@ pub struct Ui {
     pub news: Vec<Note>,
     pub query: String,
     pub all: bool,
+    /// What Fable Store has for the typed words, and whether it is still looking.
+    pub offers: Vec<Offer>,
+    pub looking: bool,
     pub sel: Option<usize>,
     pub scroll: usize,
     pub menu: Vec<(String, Act)>,
@@ -205,6 +212,9 @@ pub struct Tile {
 fn contains(ptr: Option<(f32, f32)>, r: Rect) -> bool {
     ptr.is_some_and(|p| r.has(p))
 }
+
+/// The room under the grid for three rows of offers and the web.
+const LISTED: f32 = 200.;
 
 impl Ui {
     pub fn tiles(&self) -> Vec<Tile> {
@@ -673,7 +683,38 @@ impl Ui {
         ((self.start_size().0 - 48.) / 110.) as usize
     }
     pub fn rows(&self) -> usize {
-        ((self.start_size().1 - 102. - 60.) / 108.) as usize
+        let more = if self.query.is_empty() { 0. } else { LISTED };
+        (((self.start_size().1 - 102. - 60. - more) / 108.) as usize).max(1)
+    }
+    /// How many things the keyboard can reach: apps, and while searching also the offers of the store and the web.
+    pub fn picks(&self) -> usize {
+        self.shown().len() + if self.query.is_empty() { 0 } else { self.offers.len() + 1 }
+    }
+    /// What the keyboard's choice does.
+    pub fn picked(&self, i: usize) -> Option<(String, Act)> {
+        let apps = self.shown();
+        if let Some(a) = apps.get(i) {
+            return Some((a.name.clone(), Act::Launch(a.id.clone())));
+        }
+        if i >= self.picks() {
+            return None;
+        }
+        Some(match self.offers.get(i - apps.len()) {
+            Some(o) => (format!("{}, not installed. Opens Fable Store", o.name), Act::Get(o.from.clone(), o.id.clone())),
+            None => (format!("Search the web for {}", self.query.trim()), Act::Web),
+        })
+    }
+    /// One step up or down: by rows in the grid, by rows of two in the offers below it.
+    pub fn step(&self, from: usize, down: bool) -> usize {
+        let (cols, apps, all) = (self.columns(), self.shown().len(), self.picks());
+        match (from < apps, down) {
+            (true, true) if from + cols < apps => from + cols,
+            (true, true) if from / cols < apps.saturating_sub(1) / cols => apps - 1,
+            (true, true) => if all > apps { apps } else { from },
+            (true, false) => if from >= cols { from - cols } else { from },
+            (false, true) => (from + 2).min(all - 1),
+            (false, false) => if from >= apps + 2 { from - 2 } else if apps > 0 { apps - 1 } else { from },
+        }
     }
     /// The apps in the grid the keyboard is moving through.
     pub fn shown(&self) -> Vec<&App> {
@@ -708,10 +749,10 @@ impl Ui {
         let apps: Vec<App> = self.shown().into_iter().cloned().collect();
         let rows = if home { 2 } else { self.rows() };
         self.scroll = self.scroll.min(apps.len().div_ceil(cols).saturating_sub(rows));
-        if apps.is_empty() {
-            let q = format!("No apps match “{}”", self.query);
-            let q = if home { "Right-click an app in All apps to pin it here".into() } else { self.paint.fit(&q, 14., 500, gw - 40.) };
-            s.text(At::Middle, w / 2., 200., 14., 500, "#ffffff", 0.9, &q);
+        if apps.is_empty() && home {
+            s.text(At::Middle, w / 2., 200., 14., 500, "#ffffff", 0.9, "Right-click an app in All apps to pin it here");
+        } else if apps.is_empty() {
+            s.text(At::Left, left + 14., 116., 12., 400, "#ffffff", 0.85, "None of your apps");
         }
         for (i, app) in apps.iter().enumerate().skip(self.scroll * cols).take(rows * cols) {
             let at = i - self.scroll * cols;
@@ -726,6 +767,41 @@ impl Ui {
             s.hit(r, Act::Launch(app.id.clone()));
         }
         let foot = h - 56.;
+        if !self.query.is_empty() {
+            let top = if apps.is_empty() { 132. } else { 102. + apps.len().div_ceil(cols).min(rows) as f32 * 108. };
+            s.text(At::Left, left + 12., top + 18., 14., 700, "#ffffff", 1., "Get from Fable Store");
+            if self.offers.is_empty() {
+                s.text(At::Left, left + 14., top + 46., 12., 400, "#ffffff", 0.85, if self.looking { "Looking…" } else { "Nothing else found" });
+            }
+            let cw = gw / 2.;
+            for (i, o) in self.offers.clone().iter().enumerate() {
+                let r = Rect(left + (i % 2) as f32 * cw + 3., top + 28. + (i / 2) as f32 * 44., cw - 6., 40.);
+                if r.1 + 84. > foot {
+                    break;
+                }
+                let glow = if self.sel == Some(apps.len() + i) { 0.26 } else if contains(ptr, r) { 0.18 } else { 0. };
+                if glow > 0. {
+                    s.rect(r, 12., "#ffffff", glow);
+                }
+                let icon = if self.apps.icon(&o.icon).is_some() { &o.icon } else { "fable-store" };
+                s.art.extend(self.app_art(icon, r.0 + 9., r.1 + 5., 30., 1.));
+                s.text(At::Left, r.0 + 48., r.1 + 17.3, 12., 600, "#ffffff", 1., &self.paint.fit(&o.name, 12., 600, cw - 124.));
+                s.text(At::Left, r.0 + 48., r.1 + 32.3, 11., 400, "#ffffff", 0.85, &self.paint.fit(&o.about, 11., 400, cw - 124.));
+                s.rect(Rect(r.0 + r.2 - 58., r.1 + 8., 48., 24.), 12., "#ffffff", 0.24);
+                s.text(At::Middle, r.0 + r.2 - 34., r.1 + 24.3, 12., 600, "#ffffff", 1., "Get");
+                s.hit(r, Act::Get(o.from.clone(), o.id.clone()));
+            }
+            let r = Rect(left + 3., top + 30. + self.offers.len().div_ceil(2).max(1) as f32 * 44., gw - 6., 36.);
+            let r = Rect(r.0, r.1.min(foot - 40.), r.2, r.3);
+            let glow = if self.sel == Some(apps.len() + self.offers.len()) { 0.26 } else if contains(ptr, r) { 0.18 } else { 0. };
+            if glow > 0. {
+                s.rect(r, 12., "#ffffff", glow);
+            }
+            s.glyph("search", r.0 + 15., r.1 + 9., 18., "#ffffff", 1.);
+            let q = format!("Search the web for “{}”", self.query.trim());
+            s.text(At::Left, r.0 + 48., r.1 + 22.3, 12., 600, "#ffffff", 1., &self.paint.fit(&q, 12., 600, gw - 80.));
+            s.hit(r, Act::Web);
+        }
         if home {
             s.text(At::Left, left + 12., 342., 14., 700, "#ffffff", 1., "Recent");
             let recent: Vec<App> = self.apps.recent.iter().filter_map(|id| self.apps.get(id)).cloned().collect();

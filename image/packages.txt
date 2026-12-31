@@ -5,7 +5,7 @@
 # System
 base base-devel linux linux-lts mkinitcpio grub os-prober efibootmgr plymouth sudo zram-generator
 pacman-contrib flatpak
-btrfs-progs dosfstools e2fsprogs exfatprogs ntfs-3g cryptsetup
+btrfs-progs dosfstools e2fsprogs exfatprogs ntfs-3g ntfsprogs cryptsetup
 
 # Hardware. For new NVIDIA cards, Fable Store has nvidia-open
 linux-firmware linux-firmware-marvell linux-firmware-qlogic amd-ucode intel-ucode fwupd

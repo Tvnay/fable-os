@@ -17,7 +17,7 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
 | [`packages/`](packages/) | All of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | Arch. Install `brave-bin` from the AUR first |
-| [`installer/`](installer/) | The installer, and going back to the system from before an update | In testing |
+| [`installer/`](installer/) | The installer with its partition manager, and going back to the system from before an update | In testing |
 | [`image/`](image/) | Builds the bootable image: `image/build.sh` | In testing |
 
 ## Install

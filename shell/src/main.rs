@@ -132,6 +132,9 @@ struct Shell {
     reader: Option<std::process::Child>,
     voice: Option<std::process::Child>,
     said: String,
+    /// The words Fable Store was asked for last.
+    asked: String,
+    tx: smithay_client_toolkit::reexports::calloop::channel::Sender<Msg>,
     stepped: Instant,
     minute: u32,
     counting: bool,
@@ -203,6 +206,7 @@ fn main() {
     WaylandSource::new(conn, queue).insert(handle.clone()).expect("cannot listen to the window manager");
 
     let (tx, rx) = channel();
+    let asker = tx.clone();
     let _ = handle.insert_source(rx, |e, _, sh| {
         if let Event::Msg(m) = e {
             sh.message(m)
@@ -257,6 +261,8 @@ fn main() {
             on: 0,
             news: vec![],
             query: String::new(),
+            offers: vec![],
+            looking: false,
             all: false,
             sel: None,
             scroll: 0,
@@ -284,6 +290,8 @@ fn main() {
         reader: None,
         voice: None,
         said: String::new(),
+        asked: String::new(),
+        tx: asker,
         seat: None,
         keyboard: None,
         pointer: None,
@@ -452,6 +460,8 @@ impl Shell {
         let (false, Some(here)) = (was, self.here.clone().or(self.main.clone())) else { return };
         if kind == Kind::Start {
             self.ui.query.clear();
+            self.ui.offers.clear();
+            self.asked.clear();
             (self.ui.all, self.ui.sel, self.ui.scroll) = (false, None, 0);
             self.ui.apps.scan();
         }
@@ -671,6 +681,16 @@ impl Shell {
                     let _ = self.to.send(Do::NoteClosed(n.id, false, None));
                 }
             }
+            Msg::Offers(found) => {
+                self.ui.looking = false;
+                if self.ui.query.trim() == self.asked {
+                    // Somebody who chose something below the apps keeps the same place in the list.
+                    self.ui.offers = found;
+                    self.ui.sel = self.ui.sel.map(|s| s.min(self.ui.picks().saturating_sub(1)));
+                }
+                self.ask_store();
+                self.dirty(&[Kind::Start]);
+            }
             Msg::NoteGone(id) => {
                 self.ui.news.retain(|n| n.id != id);
                 self.news_changed();
@@ -854,6 +874,15 @@ impl Shell {
                 self.close();
                 self.ui.apps.launch(&id);
             }
+            Act::Get(from, id) => {
+                self.close();
+                apps::open(&["fable-store", "show", &from, &id]);
+            }
+            Act::Web => {
+                let to = apps::web(&self.ui.query);
+                self.close();
+                apps::open(&["xdg-open", &to]);
+            }
             Act::Task(id) => {
                 let mine: Vec<&Win> = self.ui.wins.iter().filter(|w| w.app == id).collect();
                 match mine.iter().find(|w| w.active && !w.minimised) {
@@ -999,6 +1028,8 @@ impl Shell {
         Some(match a {
             Act::Task(id) | Act::Launch(id) => self.ui.apps.get(id).map(|a| a.name.clone())?,
             Act::Start => "Apps".into(),
+            Act::Get(_, id) => format!("{}, not installed. Opens Fable Store", self.ui.offers.iter().find(|o| o.id == *id)?.name),
+            Act::Web => "Search the web".into(),
             Act::FableMenu => "Fable menu".into(),
             Act::Centre => "Control centre".into(),
             Act::News => "Date and notifications".into(),
@@ -1201,6 +1232,21 @@ impl Shell {
         }
     }
 
+    /// Looks for the typed words in Fable Store, one question at a time; the answer asks again when they changed meanwhile.
+    fn ask_store(&mut self) {
+        let words = self.ui.query.trim().to_owned();
+        if words.chars().count() < 2 {
+            self.asked.clear();
+            return self.ui.offers.clear();
+        }
+        if self.ui.looking || words == self.asked {
+            return;
+        }
+        (self.ui.looking, self.asked) = (true, words.clone());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || tx.send(Msg::Offers(apps::offers(&words))));
+    }
+
     fn key(&mut self, e: KeyEvent) {
         if e.keysym == Keysym::Escape && (self.ui.query.is_empty() || !self.ui.open.contains(&Kind::Start)) {
             return self.close();
@@ -1208,7 +1254,7 @@ impl Shell {
         if !self.ui.open.contains(&Kind::Start) {
             return;
         }
-        let (cols, n) = (self.ui.columns(), self.ui.shown().len());
+        let (cols, n) = (self.ui.columns(), self.ui.picks());
         let last = n.saturating_sub(1);
         let sel = self.ui.sel;
         match e.keysym {
@@ -1218,14 +1264,14 @@ impl Shell {
             }
             Keysym::Return | Keysym::KP_Enter => {
                 let pick = sel.or((!self.ui.query.is_empty()).then_some(0));
-                if let Some(id) = pick.and_then(|i| self.ui.shown().get(i).map(|a| a.id.clone())) {
-                    return self.act(Act::Launch(id), (0., 0.));
+                if let Some((_, act)) = pick.and_then(|i| self.ui.picked(i)) {
+                    return self.act(act, (0., 0.));
                 }
             }
             Keysym::Right | Keysym::Tab => self.ui.sel = Some(sel.map_or(0, |s| s + 1).min(last)),
             Keysym::Left | Keysym::ISO_Left_Tab => self.ui.sel = Some(sel.unwrap_or(0).saturating_sub(1)),
-            Keysym::Down => self.ui.sel = Some(sel.map_or(0, |s| if s + cols <= last { s + cols } else { s })),
-            Keysym::Up => self.ui.sel = Some(sel.map_or(0, |s| if s >= cols { s - cols } else { s })),
+            Keysym::Down => self.ui.sel = Some(sel.map_or(0, |s| self.ui.step(s, true))),
+            Keysym::Up => self.ui.sel = Some(sel.map_or(0, |s| self.ui.step(s, false))),
             Keysym::BackSpace => {
                 self.ui.query.pop();
                 (self.ui.sel, self.ui.scroll) = (None, 0);
@@ -1238,14 +1284,15 @@ impl Shell {
                 (self.ui.sel, self.ui.scroll) = ((!self.ui.query.is_empty()).then_some(0), 0);
             }
         }
+        self.ask_store();
         if n == 0 {
             self.ui.sel = None;
         }
-        if let (Some(s), true) = (self.ui.sel, self.ui.all || !self.ui.query.is_empty()) {
+        if let (Some(s), true) = (self.ui.sel.filter(|s| *s < self.ui.shown().len()), self.ui.all || !self.ui.query.is_empty()) {
             let (row, rows) = (s / cols, self.ui.rows());
             self.ui.scroll = self.ui.scroll.clamp((row + 1).saturating_sub(rows), row);
         }
-        if let Some(name) = self.ui.sel.and_then(|s| self.ui.shown().get(s).map(|a| a.name.clone())) {
+        if let Some(name) = self.ui.sel.and_then(|s| self.ui.picked(s)).map(|p| p.0) {
             self.say(&name);
         }
         self.dirty(&[Kind::Start]);

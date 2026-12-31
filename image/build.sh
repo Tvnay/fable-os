@@ -127,7 +127,9 @@ leave "$root"
 # Nothing of this build stays in the system.
 # CachyOS's pacman notes where a package came from, and Arch's warns about each of those notes.
 sed -i '/^%INSTALLED_DB%$/,/^$/d' "$root"/var/lib/pacman/local/*/desc
-rm -rf "$root"/var/cache/pacman/pkg/* "$root"/var/lib/pacman/sync "$root"/var/log/pacman.log "$root"/etc/pacman.d/gnupg "$root"/root/.gnupg "$root"/var/lib/systemd/random-seed "$root"/etc/ssh/ssh_host_*
+# Arch's package lists stay, so that Fable Store and the launcher know every app before the first update.
+find "$root"/var/lib/pacman/sync -type f ! -name core.db ! -name extra.db -delete
+rm -rf "$root"/var/cache/pacman/pkg/* "$root"/var/log/pacman.log "$root"/etc/pacman.d/gnupg "$root"/root/.gnupg "$root"/var/lib/systemd/random-seed "$root"/etc/ssh/ssh_host_*
 mkdir -p "$root/usr/share/fable-live"
 find "$root" | wc -l > "$root/usr/share/fable-live/files"
 
@@ -147,7 +149,7 @@ set gfxpayload=keep
 terminal_output gfxterm
 set theme=/boot/grub/themes/fable/theme.txt
 set timeout=6
-set words="archisobasedir=fable archisodevice=UUID=$uuid"
+set words="archisobasedir=fable archisodevice=UUID=$uuid cow_spacesize=50%"
 menuentry 'Start Fable OS' --class fable {
     linux /boot/vmlinuz \$words quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0
     initrd /boot/initrd.img
