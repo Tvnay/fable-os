@@ -29,6 +29,8 @@ for f in "$from"/*-"$version"-*.pkg.tar.zst "$from"/brave-bin-*.pkg.tar.zst; do
     cp "$f" "$out/$(basename "$f" | tr : .)"
 done
 cd "$out"
+# This folder is no git folder, so gh has to be told.
+export GH_REPO=Tvnay/fable-os
 for f in *.pkg.tar.zst; do gpg --local-user "$print" --detach-sign --no-armor "$f"; done
 repo-add --sign --key "$print" fable-os.db.tar.gz ./*.pkg.tar.zst
 # GitHub does not keep links.
