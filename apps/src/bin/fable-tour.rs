@@ -7,7 +7,7 @@ window!("tour");
 
 /// Icon, title, what it is, and the keys for it.
 const PAGES: [(&str, &str, &str, &str); 7] = [
-    ("fable-trident", "Welcome to Fable OS", "A minute to see where things are. The arrow keys go back and forth.", ""),
+    ("trident", "Welcome to Fable OS", "A minute to see where things are. The arrow keys go back and forth.", ""),
     ("fable-apps", "The dock and your apps", "The dock is at the bottom. Its first icon opens all apps; just start typing to find one. Right-click an app to keep it in the dock.", "Super opens the apps"),
     ("fable-settings", "The bar at the top", "The sliders open Wi-Fi, sound, brightness and power. The date opens your notifications. The trident on the left has Settings, Lock and Shut Down.", "Super Esc locks the screen"),
     ("fable-notes", "The Dynamic Island", "The black shape in the middle shows music, calls, timers and news. Click it for more, or to start a timer.", ""),
@@ -17,8 +17,8 @@ const PAGES: [(&str, &str, &str, &str); 7] = [
 ];
 
 fn icon(name: &str) -> Image {
-    let file = format!("/usr/share/icons/hicolor/scalable/apps/{name}.svg");
-    Image::load_from_path(Path::new(&file)).unwrap_or_default()
+    if name == "trident" { return Image::load_from_svg_data(include_bytes!("../../../installer/ui/trident.svg")).unwrap_or_default() }
+    ["hicolor/scalable", "FableOS"].iter().map(|d| format!("/usr/share/icons/{d}/apps/{name}.svg")).find(|f| Path::new(f).exists()).and_then(|f| Image::load_from_path(Path::new(&f)).ok()).unwrap_or_default()
 }
 fn save(name: &str, text: &str) {
     let dir = kit::theme::config().join("fable-os");

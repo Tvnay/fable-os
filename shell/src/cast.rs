@@ -63,6 +63,9 @@ struct Told {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum What { Screen(String), Window(String) }
+impl What {
+    pub fn text(&self) -> String { match self { What::Screen(n) => format!("screen {n}"), What::Window(n) => format!("window {n}") } }
+}
 
 fn meet() -> Result<(Connection, EventQueue<Told>, Told), Error> {
     let c = Connection::connect_to_env()?;

@@ -540,6 +540,7 @@ impl Shell {
             if let Some(mut r) = self.reader.take() {
                 let _ = r.kill();
                 let _ = r.wait();
+                let _ = std::process::Command::new("fable-speak").arg("hush").status();
             }
         }
     }

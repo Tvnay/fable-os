@@ -1,5 +1,5 @@
 //! When an app wants to open or save a file, Fable Files asks for it; when one wants to share the screen, `fable-share` does.
-//! The desktop portal calls this over D-Bus.
+//! `fable-shot` takes the pictures apps ask for. The desktop portal calls this over D-Bus.
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../apps.rs"]
 mod apps;
@@ -66,6 +66,22 @@ fn main() -> zbus::Result<()> {
                     let _ = bus.reply(&m.header(), &(uris.is_none() as u32, results));
                 });
             }
+            // The person chooses what the app gets, so there is nothing else to allow.
+            "Screenshot" => {
+                let Ok((handle, _, _, _)) = m.body().deserialize::<(OwnedObjectPath, String, String, Options)>() else {
+                    bus.reply_error(&h, "org.freedesktop.DBus.Error.InvalidArgs", &"")?;
+                    continue;
+                };
+                open.lock().unwrap().insert(handle.to_string(), None);
+                let (bus, m, open) = (bus.clone(), m.clone(), open.clone());
+                std::thread::spawn(move || {
+                    let out = window::run(&open, handle.as_str(), &mut Command::new("fable-shot"), "").unwrap_or_default();
+                    let uri = Some(out.trim_ascii()).filter(|o| !o.is_empty()).map(address);
+                    let results = uri.iter().map(|u| ("uri", Value::from(u.as_str()))).collect::<HashMap<_, _>>();
+                    let _ = bus.reply(&m.header(), &(uri.is_none() as u32, results));
+                });
+            }
+            "PickColor" => bus.reply(&h, &(2u32, HashMap::<&str, Value>::new()))?,
             "CreateSession" | "SelectSources" => {
                 let b = m.body();
                 let named = b.deserialize::<(OwnedObjectPath, OwnedObjectPath, String, Options)>();
@@ -78,6 +94,8 @@ fn main() -> zbus::Result<()> {
                 if what == "SelectSources" {
                     s.kinds = get(&o, "types").unwrap_or(SCREEN);
                     s.many = get(&o, "multiple").unwrap_or(false);
+                    s.keep = get::<u32>(&o, "persist_mode").unwrap_or(0) != 0;
+                    s.again = last_time(&o);
                     s.pointer = get::<u32>(&o, "cursor_mode").unwrap_or(1) == POINTER_IN_PICTURE;
                 }
                 drop(l);
@@ -91,13 +109,19 @@ fn main() -> zbus::Result<()> {
                 open.lock().unwrap().insert(handle.to_string(), None);
                 let (bus, m, open, shares) = (bus.clone(), m.clone(), open.clone(), shares.clone());
                 std::thread::spawn(move || {
-                    let streams = share(&bus, &open, &shares, handle.as_str(), session.as_str(), &app);
-                    let results = if streams.is_empty() { HashMap::new() } else { HashMap::from([("streams", Value::from(streams.clone()))]) };
+                    let (streams, kept) = share(&bus, &open, &shares, handle.as_str(), session.as_str(), &app);
+                    let mut results = if streams.is_empty() { HashMap::new() } else { HashMap::from([("streams", Value::from(streams.clone()))]) };
+                    if let Some(k) = kept.filter(|_| !streams.is_empty()) {
+                        // Never longer than the app runs, whatever it asked for.
+                        results.extend([("persist_mode", Value::from(1u32)), ("restore_data", Value::from((KEPT.0, KEPT.1, Value::from(k))))]);
+                    }
                     let _ = bus.reply(&m.header(), &(streams.is_empty() as u32, results));
                 });
             }
             "Get" | "GetAll" if h.interface().is_some_and(|i| i == "org.freedesktop.DBus.Properties") => {
-                let all = [("AvailableSourceTypes", SCREEN | WINDOW), ("AvailableCursorModes", 1 | POINTER_IN_PICTURE), ("version", 4)];
+                let of = m.body().deserialize::<(String, String)>().map(|b| b.0).or_else(|_| m.body().deserialize::<String>()).unwrap_or_default();
+                let version = if of.ends_with("Screenshot") { 1 } else { 4 };
+                let all = [("AvailableSourceTypes", SCREEN | WINDOW), ("AvailableCursorModes", 1 | POINTER_IN_PICTURE), ("version", version)];
                 match m.body().deserialize::<(String, String)>().ok().filter(|_| what == "Get") {
                     Some((_, name)) => match all.iter().find(|p| p.0 == name) {
                         Some(p) => bus.reply(&h, &Value::from(p.1))?,
@@ -125,12 +149,18 @@ fn main() -> zbus::Result<()> {
 const SCREEN: u32 = 1;
 const WINDOW: u32 = 2;
 const POINTER_IN_PICTURE: u32 = 2;
+/// Marks a choice that comes back from the desktop portal as ours.
+const KEPT: (&str, u32) = ("Fable", 1);
 /// One app's sharing, by the name of its session.
 #[derive(Default)]
 struct Share {
     kinds: u32,
     many: bool,
     pointer: bool,
+    /// The app may ask for the same thing again without a question.
+    keep: bool,
+    /// What was chosen last time.
+    again: Option<String>,
     stop: Arc<AtomicBool>,
     /// The notification that says so.
     note: u32,
@@ -143,12 +173,11 @@ impl Share {
 type Shares = Arc<Mutex<HashMap<String, Share>>>;
 type Stream = (u32, HashMap<String, Value<'static>>);
 
-/// Asks what to share and starts it. Nothing means that somebody said no.
-// shortcut: it asks every time; keeping the answer for an app (`restore_data`) can come when somebody misses it
-fn share(bus: &zbus::blocking::Connection, open: &window::Open, shares: &Shares, handle: &str, session: &str, app: &str) -> Vec<Stream> {
-    let (kinds, many, pointer, stop) = match shares.lock().unwrap().get(session) {
-        Some(s) => (s.kinds, s.many, s.pointer, s.stop.clone()),
-        None => return vec![],
+/// Asks what to share and starts it. No streams mean that somebody said no. The text is the choice, for the next time.
+fn share(bus: &zbus::blocking::Connection, open: &window::Open, shares: &Shares, handle: &str, session: &str, app: &str) -> (Vec<Stream>, Option<String>) {
+    let (kinds, many, pointer, keep, again, stop) = match shares.lock().unwrap().get(session) {
+        Some(s) => (s.kinds, s.many, s.pointer, s.keep, s.again.clone(), s.stop.clone()),
+        None => return (vec![], None),
     };
     let (screens, windows) = cast::all().unwrap_or_else(|e| {
         eprintln!("fable-portal: {e}");
@@ -173,10 +202,16 @@ fn share(bus: &zbus::blocking::Connection, open: &window::Open, shares: &Shares,
         }
     }
     let lines = list.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join("\n");
+    let names: Vec<String> = list.iter().map(|l| l.0.text()).collect();
     let picker = std::env::current_exe().ok().map(|e| e.with_file_name("fable-share")).filter(|p| p.exists()).unwrap_or("fable-share".into());
-    let Some(out) = window::run(open, handle, Command::new(picker).arg(&name).args(many.then_some("--many")), &lines) else { return vec![] };
-
-    let picked = picks(&out, list.len(), many);
+    let picked = match again.and_then(|a| same(&a, &names)) {
+        Some(p) => p,
+        None => match window::run(open, handle, Command::new(picker).arg(&name).args(many.then_some("--many")), &lines) {
+            Some(out) => picks(&out, list.len(), many),
+            None => return (vec![], None),
+        },
+    };
+    let kept = keep.then(|| picked.iter().map(|i| names[*i].as_str()).collect::<Vec<_>>().join("\n"));
     let left = Arc::new(std::sync::atomic::AtomicUsize::new(picked.len()));
     let mut streams: Vec<Stream> = vec![];
     for i in picked {
@@ -203,7 +238,11 @@ fn share(bus: &zbus::blocking::Connection, open: &window::Open, shares: &Shares,
             s.note = note
         }
     }
-    streams
+    (streams, kept)
+}
+/// Where the things of the last time are in the list. If one is gone, the question comes again.
+fn same(kept: &str, names: &[String]) -> Option<Vec<usize>> {
+    kept.lines().map(|k| names.iter().position(|n| n == k)).collect::<Option<Vec<_>>>().filter(|l| !l.is_empty())
 }
 const NOTES: &str = "org.freedesktop.Notifications";
 /// The numbers `fable-share` printed that are in the list.
@@ -213,6 +252,13 @@ fn picks(out: &[u8], of: usize, many: bool) -> Vec<usize> {
 
 fn get<T: TryFrom<OwnedValue>>(o: &Options, key: &str) -> Option<T> {
     o.get(key)?.try_clone().ok()?.try_into().ok()
+}
+/// What `Start` gave the app to keep, if it is ours: (who, version, a text inside a variant).
+fn last_time(o: &Options) -> Option<String> {
+    let Value::Structure(s) = &**o.get("restore_data")? else { return None };
+    let [Value::Str(who), Value::U32(version), Value::Value(what)] = s.fields() else { return None };
+    let Value::Str(what) = &**what else { return None };
+    ((who.as_str(), *version) == KEPT).then(|| what.to_string())
 }
 /// A path as D-Bus carries it: bytes with a zero at the end.
 fn path(b: Vec<u8>) -> PathBuf {
@@ -256,8 +302,11 @@ fn answer(what: &str, out: &[u8], o: &Options) -> Vec<String> {
             picks.extend(to);
         }
     }
+    picks.iter().map(|p| address(p.as_os_str().as_bytes())).collect()
+}
+fn address(path: &[u8]) -> String {
     let encode = |b: &u8| if b.is_ascii_alphanumeric() || b"/-._~".contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") };
-    picks.iter().map(|p| format!("file://{}", p.as_os_str().as_bytes().iter().map(encode).collect::<String>())).collect()
+    format!("file://{}", path.iter().map(encode).collect::<String>())
 }
 
 #[cfg(test)]
@@ -283,6 +332,13 @@ mod tests {
     #[test]
     fn shares_only_what_was_listed() {
         assert_eq!((picks(b"2\n0\n9\nx\n", 3, true), picks(b"2\n0\n", 3, false), picks(b"", 3, true)), (vec![2, 0], vec![2], vec![]));
+    }
+    #[test]
+    fn remembers_only_what_is_still_there() {
+        let names = ["screen DP-1".to_string(), "window a".into(), "window b".into()];
+        assert_eq!((same("window b\nscreen DP-1", &names), same("window a\nwindow gone", &names), same("", &names)), (Some(vec![2, 0]), None, None));
+        let back = |who: &'static str| last_time(&options(vec![("restore_data", Value::from((who, KEPT.1, Value::from("window a"))))]));
+        assert_eq!((back(KEPT.0).as_deref(), back("GNOME"), last_time(&options(vec![]))), (Some("window a"), None, None));
     }
     #[test]
     fn answers_with_addresses() {

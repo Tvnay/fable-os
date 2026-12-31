@@ -22,9 +22,22 @@ fn voice(lang: &str) -> String {
         _ => code.split('-').next().unwrap_or("en").into(),
     }
 }
+/// Ends what is being said, by this program or another one of it: the newest is the one to hear, never two at once.
+fn hush() {
+    let Ok(pid) = std::fs::read_to_string(note()) else { return };
+    // The number may belong to something else by now.
+    if let Ok(n) = pid.parse::<i32>() && std::fs::read_to_string(format!("/proc/{n}/comm")).is_ok_and(|c| c.trim() == "espeak-ng") {
+        unsafe { libc::kill(n, libc::SIGTERM) };
+    }
+}
+fn note() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or("/nowhere".into())).join("fable-speak")
+}
 fn say(text: &str) -> Option<Child> {
+    hush();
     let speed = Some(setting("speak-speed")).filter(|s| s.parse::<u32>().is_ok()).unwrap_or("175".into());
     let mut c = Command::new("espeak-ng").args(["-v", &voice(&std::env::var("LANG").unwrap_or_default()), "-s", &speed, "--stdin"]).stdin(Stdio::piped()).stderr(Stdio::null()).spawn().inspect_err(|e| eprintln!("fable-speak: espeak-ng: {e}")).ok()?;
+    let _ = std::fs::write(note(), c.id().to_string());
     let _ = c.stdin.take()?.write_all(text.as_bytes());
     Some(c)
 }
@@ -98,6 +111,7 @@ fn main() {
     let words: Vec<String> = std::env::args().skip(1).collect();
     match words.split_first() {
         Some((w, rest)) if w == "say" => drop(say(&rest.join(" ")).map(|mut c| c.wait())),
+        Some((w, _)) if w == "hush" => hush(),
         _ => {
             if let Err(e) = listen() {
                 eprintln!("fable-speak: {e}");

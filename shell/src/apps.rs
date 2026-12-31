@@ -75,11 +75,21 @@ pub fn command(exec: &str) -> String {
 
 /// Starts a shell command that outlives nothing but itself: own process group, no output, collected when done.
 pub fn run(cmd: &str) {
-    let child = Command::new("sh").args(["-c", cmd]).current_dir(home()).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn();
+    start(Command::new("sh").args(["-c", cmd]), cmd)
+}
+fn start(c: &mut Command, cmd: &str) {
+    let child = c.current_dir(home()).stdin(Stdio::null()).stdout(Stdio::null()).process_group(0).spawn();
     match child {
         Ok(mut c) => drop(std::thread::spawn(move || c.wait())),
         Err(e) => eprintln!("fable-shell: {cmd}: {e}"),
     }
+}
+
+/// The name systemd gives an app that runs: "app-fable-ID-NUMBER.scope", where the ID may hold no "-".
+fn unit(id: &str) -> String {
+    let id: String = id.bytes().map(|b| if b.is_ascii_alphanumeric() || b"_.:".contains(&b) { (b as char).to_string() } else { format!("\\x{b:02x}") }).collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+    format!("--unit=app-fable-{id}-{now}.scope")
 }
 
 /// The size of an icon in the dock. The file can be edited by hand, so anything is possible in it.
@@ -195,7 +205,13 @@ impl Apps {
     pub fn launch(&mut self, id: &str) {
         let Some(app) = self.get(id) else { return };
         let cmd = command(&app.exec);
-        run(&if app.terminal { format!("trident -e {cmd}") } else { format!("exec {cmd}") });
+        let cmd = if app.terminal { format!("trident -e {cmd}") } else { format!("exec {cmd}") };
+        // In a place of its own the system knows whose processes these are, so a question can say which app asks.
+        if std::env::var_os("XDG_RUNTIME_DIR").is_some_and(|d| Path::new(&d).join("systemd/private").exists()) {
+            start(Command::new("systemd-run").args(["--user", "--scope", "--quiet", "--collect", &unit(id), "sh", "-c", &cmd]), &cmd)
+        } else {
+            run(&cmd)
+        }
         self.recent.retain(|r| r != id);
         self.recent.insert(0, id.into());
         self.recent.truncate(12);
@@ -233,7 +249,7 @@ fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
     let find = |subs: &[&str]| {
         bases.iter().flat_map(|b| subs.iter().map(move |s| b.join(s))).flat_map(|d| [d.join(format!("{name}.svg")), d.join(format!("{name}.png"))]).find(|p| p.exists())
     };
-    if let Some(p) = find(&["icons/FableOS/apps", "icons/FableOS/places"]) {
+    if let Some(p) = find(&["icons/FableOS/apps", "icons/FableOS/places", "icons/FableOS/mimetypes"]) {
         return Some((p, Look::Plain));
     }
     find(&[
@@ -248,6 +264,10 @@ fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn names_a_running_app() {
+        assert!(unit("brave-browser").starts_with("--unit=app-fable-brave\\x2dbrowser-") && unit("org.a.B").starts_with("--unit=app-fable-org.a.B-"));
+    }
     #[test]
     fn desktop_files() {
         let t = "[Desktop Entry]\nType=Application\nName=Files\nName[de]=Dateien\nExec=dolphin %u\nIcon=x\nStartupWMClass=Dolphin\nOnlyShowIn=KDE;\n[Desktop Action new]\nName=New\nExec=bad\n";

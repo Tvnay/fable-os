@@ -65,7 +65,7 @@ If power-profiles-daemon has a performance mode, the shell uses its three modes.
 
 ## Sharing the screen
 
-When an app wants to share the screen in a call, `fable-portal` asks which screen or window with `fable-share`, then copies it to PipeWire (`src/cast.rs`). A notification with a Stop button stays for as long as something is shared. It asks every time.
+When an app wants to share the screen in a call, `fable-portal` asks which screen or window with `fable-share`, then copies it to PipeWire (`src/cast.rs`). A notification with a Stop button stays for as long as something is shared. An app that shared something may show the same thing again until it is closed; after that it has to ask.
 
 ## Screen reader
 

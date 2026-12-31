@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Share your screen
+Exec=/usr/lib/fable-os/fable-share
+Icon=fable-settings
+NoDisplay=true

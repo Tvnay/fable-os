@@ -20,7 +20,7 @@ ufw
 fable-session fable-login fable-files fable-settings fable-notes fable-terminal fable-apps fable-boot fable-store fable-os fable-release fable-live
 greetd qt6-wayland
 wlr-randr accountsservice
-swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic
+swayidle grim xdg-desktop-portal-gtk
 
 # Everyday apps
 brave-bin

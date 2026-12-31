@@ -164,7 +164,7 @@ fn run() -> Result<(), String> {
     let file = folder().join(format!("Screenshot {}.png", String::from_utf8_lossy(&now.stdout).trim()));
     std::fs::write(&file, &picture).map_err(|x| format!("{}: {x}", file.display()))?;
     // Ready to paste, too.
-    if let Ok(f) = std::fs::File::open(&file) { let _ = Command::new("wl-copy").args(["--type", "image/png"]).stdin(f).status(); }
+    if let Ok(f) = std::fs::File::open(&file) { let _ = Command::new("wl-copy").args(["--type", "image/png"]).stdin(f).stdout(std::process::Stdio::null()).status(); }
     let _ = Command::new("fable-shell").arg("shot").arg(&file).status();
     println!("{}", file.display());
     Ok(())
