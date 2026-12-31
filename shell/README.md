@@ -7,6 +7,7 @@ Everything on the screen that is not a window: bar, dock, Dynamic Island, Start 
 | | |
 | --- | --- |
 | **Dynamic Island** | Shows charging, calls, a timer, music, notifications, volume, brightness and power mode. Any program that uses the microphone counts as a call. Click it for music controls or to start a timer. Its glass, darkness and wave are in Fable Settings. The wave is drawn, it does not follow the pitch of the music. |
+| **Desktop** | Right click for Files, Trident, a sticky note, the wallpaper and the settings. |
 | **Widgets** | Drag them where you want them; they stay there. Fable Settings puts them back. |
 | **Control centre** | Separate pieces of clear glass. Power modes: Power saver, Balanced, Plus Ultra. |
 | **Dock** | Left click opens, switches or minimises; middle click opens another window; right click pins and closes. It slides away under a maximised window and comes back at the bottom edge. |

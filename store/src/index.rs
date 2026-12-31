@@ -11,10 +11,10 @@ const AUR_URL: &str = "https://aur.archlinux.org/packages-meta-ext-v1.json.gz";
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Kind { Repo, Flat, Aur }
+pub enum Kind { Repo, Flat, Aur, Image }
 impl Kind {
-    pub fn of(letter: &str) -> Kind { match letter { "r" => Kind::Repo, "f" => Kind::Flat, _ => Kind::Aur } }
-    pub fn letter(self) -> &'static str { match self { Kind::Repo => "r", Kind::Flat => "f", Kind::Aur => "a" } }
+    pub fn of(letter: &str) -> Kind { match letter { "r" => Kind::Repo, "f" => Kind::Flat, "i" => Kind::Image, _ => Kind::Aur } }
+    pub fn letter(self) -> &'static str { match self { Kind::Repo => "r", Kind::Flat => "f", Kind::Aur => "a", Kind::Image => "i" } }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -22,7 +22,7 @@ pub struct Source<'a> {
     pub kind: Kind,
     pub id: &'a str,
     pub version: &'a str,
-    /// Repository name, or the AUR maintainer ("" when there is none).
+    /// Repository name, or the AUR maintainer ("" when there is none), or the file of an AppImage.
     pub origin: &'a str,
     pub votes: u32,
     pub modified: u64,
@@ -68,8 +68,9 @@ impl Index {
         }
         Index { text, lines }
     }
-    pub fn empty() -> Index { Index::new(String::new()) }
-    pub fn load() -> Res<Index> { Ok(Index::new(fs::read_to_string(cache().join("index"))?)) }
+    /// The catalogue with the AppImages after it. Those are read each time, because they come and go without the store.
+    pub fn load(opened: Option<&Path>) -> Res<Index> { Ok(Index::new(fs::read_to_string(cache().join("index"))? + &crate::images::lines(opened))) }
+    pub fn empty(opened: Option<&Path>) -> Index { Index::new(format!("\n{}", crate::images::lines(opened))) }
     pub fn len(&self) -> usize { self.lines.len() }
     pub fn app(&self, i: usize) -> App<'_> { let (a, b) = self.lines[i]; App::parse(&self.text[a as usize..b as usize]) }
     pub fn find(&self, kind: Kind, id: &str) -> Option<(usize, Source<'_>)> {

@@ -82,7 +82,7 @@ package_fable-session() {
     mkdir -p "$d/xdg"
     cp -r "$_src/wm/defaults/cosmic" "$d/"
     { cat "$_src/desktop/color-schemes/FableOS.colors"; printf '\n[Icons]\nTheme=FableOS\n'; } > "$d/xdg/kdeglobals"
-    printf '[Default Applications]\ninode/directory=fable-files.desktop\n' > "$d/xdg/mimeapps.list"
+    printf '[Default Applications]\ninode/directory=fable-files.desktop\napplication/vnd.appimage=fable-store.desktop\napplication/x-iso9660-appimage=fable-store.desktop\n' > "$d/xdg/mimeapps.list"
     install -Dm644 "$_src/session/fable.desktop" "$pkgdir/usr/share/wayland-sessions/fable.desktop"
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" "$_src/session/fable-portals.conf" "$_src/session/fable-kde-portals.conf"
     install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal/portals" "$_src/session/fable.portal" "$_src/session/fable-wallet.portal"
@@ -126,8 +126,8 @@ package_fable-lens() {
 package_fable-store() {
     pkgdesc='One place for apps from the Arch repositories, Flathub and the AUR'
     license=(GPL-3.0-only)
-    depends=(pacman pacman-contrib polkit curl git bubblewrap fakeroot libarchive fontconfig flatpak archlinux-appstream-data libgcc glibc)
-    optdepends=('base-devel: build AUR packages')
+    depends=(pacman pacman-contrib polkit curl git bubblewrap fakeroot libarchive fontconfig flatpak archlinux-appstream-data fuse2 glib2 desktop-file-utils libgcc glibc)
+    optdepends=('base-devel: build AUR packages' 'fable-files: choose an AppImage from inside the store')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-store" "$pkgdir/usr/bin/fable-store"
     install -Dm644 "$_src/store/fable-store.desktop" "$pkgdir/usr/share/applications/fable-store.desktop"
     install -Dm644 -t "$pkgdir/usr/share/fable-os/store" "$_src"/store/ui/crafts/*.png

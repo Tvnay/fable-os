@@ -56,13 +56,15 @@ component Entry inherits Rectangle {
     in property <bool> current;
     in property <bool> odd;
     in property <bool> wide;
+    in property <bool> under;                    // the mouse is over the part beside the name
     in property <data-transfer> data;
     callback press(bool, bool, bool, Point);
     callback click(bool, bool);
     callback open();
     callback take(bool);
+    measure := Text { visible: false; text: root.wide ? root.it.stem : root.it.name; font-size: 12px; }
     border-radius: grid ? 9px : 0px;
-    background: drop.has-drag ? #0a6fe0 : it.picked ? C.accent : t.has-hover ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
+    background: drop.has-drag ? #0a6fe0 : it.picked ? C.accent : t.has-hover || under ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
     border-width: current ? 1px : 0px; border-color: C.accent.brighter(0.6);
     accessible-role: list-item; accessible-label: it.name; accessible-item-selected: it.picked; accessible-description: it.dir ? "Folder" : it.size + ", " + it.date;
     if !grid: HorizontalLayout {
@@ -84,7 +86,9 @@ component Entry inherits Rectangle {
         enabled: root.it.dir;
         can-drop(e) => { e.proposed-action }
         dropped(e) => { root.take(e.proposed-action == DragAction.copy); e.proposed-action }
+        // Only the icon and the name are dragged; the rest of the line belongs to the list, which selects.
         DragArea {
+            x: root.grid ? 14px : 0px; width: root.grid ? parent.width - 28px : min(parent.width - (root.wide ? 264px : 198px), measure.preferred-width + (root.it.label > 0 ? 58px : 41px)); height: 100%;
             enabled: root.it.name != ".."; data: root.data; allow-copy: true; allow-move: true;
             t := TouchArea {
                 pointer-event(e) => {
@@ -124,6 +128,13 @@ component Pane inherits Rectangle {
     callback click(int, bool, bool);
     callback open(int);
     callback take(int, bool);
+    callback band(int, int, int, int, bool);     // lines and columns from the first to the last
+    property <bool> banding;
+    property <Point> from;                       // in the list's own measure, so that it stays when the list scrolls
+    property <Point> to: { x: clamp(hand.mouse-x, 0px, hand.width), y: clamp(hand.mouse-y, 0px, hand.height) - list.content-y };
+    pure function cell(p: Point) -> int { floor(p.y / list.line) * cols + (grid ? floor(clamp(p.x, 0px, list.width - 1px) / 104px) : 0) }
+    pure function under(p: Point) -> int { cell(p) < side.rows.length && (!grid || p.x < cols * 104px) ? cell(p) : -1 }
+    function stretch(ctrl: bool) { band(floor(min(from.y, to.y) / list.line), floor(max(from.y, to.y) / list.line), grid ? floor((min(from.x, to.x) + 18px) / 104px) : 0, grid ? floor((max(from.x, to.x) - 18px) / 104px) : 0, ctrl); }
     public function reveal(i: int) { list.ensure-row-visible(floor(i / root.cols), ScrollBehavior.instant); }
     background: C.page; clip: true;
     VerticalLayout {
@@ -174,12 +185,31 @@ component Pane inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1;
-            background: base.has-drag ? #0a6fe030 : transparent;
-            base := DropArea {
+            clip: true;
+            DropArea {
                 can-drop(e) => { e.proposed-action }
                 dropped(e) => { root.take(-1, e.proposed-action == DragAction.copy); e.proposed-action }
-                TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.press(-1, e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); } } }
+                hand := TouchArea {
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down {
+                            root.from = root.to;
+                            root.press(root.under(root.to), e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y });
+                        } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && !root.banding && root.under(root.to) >= 0 { root.click(root.under(root.to), e.modifiers.control, e.modifiers.shift); }
+                        if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { root.banding = false; }
+                        if e.kind == PointerEventKind.move && self.pressed {
+                            if abs(root.to.x - root.from.x) + abs(root.to.y - root.from.y) > 6px { root.banding = true; }
+                            if root.banding { root.stretch(e.modifiers.control); }
+                        }
+                    }
+                    double-clicked => { if root.under(root.to) >= 0 { root.open(root.under(root.to)); } }
+                }
+                // Holding the mouse past the edge moves the list along.
+                Timer {
+                    interval: 40ms; running: root.banding && (hand.mouse-y < 0px || hand.mouse-y > hand.height);
+                    triggered => { list.content-y = clamp(list.content-y + (hand.mouse-y < 0px ? list.line : -list.line), min(0px, list.visible-height - list.content-height), 0px); root.stretch(false); }
+                }
                 list := ListView {
+                    property <length> line: root.grid ? 100px : 21px;
                     width: 100%; height: min(parent.height, ceil(root.side.rows.length / root.cols) * (root.grid ? 100px : 21px)); y: 0;
                     for line in ceil(root.side.rows.length / root.cols): Rectangle {
                         height: root.grid ? 100px : 21px;
@@ -188,6 +218,7 @@ component Pane inherits Rectangle {
                             x: root.grid ? c * 104px + 4px : 0px; width: root.grid ? 100px : parent.width; height: root.grid ? 96px : 21px;
                             if i < root.side.rows.length: Entry {
                                 width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data;
+                                under: hand.has-hover && !root.banding && i == root.under(root.to);
                                 press(c, s, r, p) => { root.press(i, c, s, r, p); }
                                 click(c, s) => { root.click(i, c, s); }
                                 open => { root.open(i); }
@@ -196,6 +227,10 @@ component Pane inherits Rectangle {
                         }
                     }
                 }
+            }
+            if root.banding: Rectangle {
+                x: min(root.from.x, root.to.x); width: abs(root.to.x - root.from.x); y: min(root.from.y, root.to.y) + list.content-y; height: abs(root.to.y - root.from.y);
+                background: C.accent.with-alpha(0.25); border-width: 1px; border-color: C.accent.brighter(0.6); border-radius: 3px;
             }
             if root.side.empty != "": Label { y: 60px; height: 40px; width: 100%; text: root.side.empty; color: C.dim; font-size: 13px; horizontal-alignment: center; }
         }
@@ -253,6 +288,8 @@ export component App inherits Window {
     callback click(int, bool, bool);
     callback open(int);
     callback take(int, bool);
+    callback take-place(int, bool);
+    callback band(int, int, int, int, bool);
     callback place(int);
     callback eject(int);
     callback filter(string);
@@ -279,6 +316,12 @@ export component App inherits Window {
             MenuItem { title: "Cut"; enabled: root.count > 0; activated => { root.act("cut"); } }
             MenuItem { title: "Copy"; enabled: root.count > 0; activated => { root.act("copy"); } }
             MenuItem { title: "Paste"; enabled: !root.trash; activated => { root.act("paste"); } }
+            MenuItem { title: "Move to…"; enabled: root.count > 0 && !root.trash; activated => { root.act("move-to"); } }
+            if !root.trash: MenuItem { title: "Move to Trash"; enabled: root.count > 0; activated => { root.act("trash"); } }
+            if root.trash: MenuItem { title: "Put Back"; enabled: root.count > 0; activated => { root.act("put-back"); } }
+            if root.trash: MenuItem { title: "Delete Forever…"; enabled: root.count > 0; activated => { root.act("delete"); } }
+            if root.trash: MenuItem { title: "Empty Trash…"; activated => { root.act("empty"); } }
+            MenuSeparator {}
             MenuItem { title: "Rename…"; enabled: root.count == 1 && !root.trash; activated => { root.act("rename"); } }
             MenuItem { title: "New Folder…"; enabled: !root.trash; activated => { root.act("mkdir"); } }
             MenuSeparator {}
@@ -292,11 +335,6 @@ export component App inherits Window {
                 title: "Label"; enabled: root.count > 0 && !root.trash;
                 for name[i] in ["None", "Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"]: MenuItem { title: name; icon: root.dots[i]; activated => { root.label(i); } }
             }
-            MenuSeparator {}
-            if !root.trash: MenuItem { title: "Move to Trash"; enabled: root.count > 0; activated => { root.act("trash"); } }
-            if root.trash: MenuItem { title: "Put Back"; enabled: root.count > 0; activated => { root.act("put-back"); } }
-            if root.trash: MenuItem { title: "Delete Forever…"; enabled: root.count > 0; activated => { root.act("delete"); } }
-            if root.trash: MenuItem { title: "Empty Trash…"; activated => { root.act("empty"); } }
         }
         keys := FocusScope {
             key-pressed(e) => {
@@ -339,9 +377,14 @@ export component App inherits Window {
                             for p[i] in root.places: VerticalLayout {
                                 if i == 0 || p.drive != root.places[max(0, i - 1)].drive: Label { height: 26px; text: p.drive ? "   DEVICES" : "   FAVORITES"; font-size: 10px; font-weight: 700; color: #ffffffb0; }
                                 Rectangle {
-                                    height: 25px; background: p.here ? #ffffff2e : pt.has-hover ? #ffffff1a : transparent;
+                                    height: 25px; background: onto.has-drag ? #0a6fe0 : p.here ? #ffffff2e : pt.has-hover ? #ffffff1a : transparent;
                                     accessible-role: button; accessible-label: p.name; accessible-action-default => { root.place(i); }
-                                    pt := TouchArea { clicked => { root.place(i); } }
+                                    onto := DropArea {
+                                        enabled: p.mounted;
+                                        can-drop(e) => { e.proposed-action }
+                                        dropped(e) => { root.take-place(i, e.proposed-action == DragAction.copy); e.proposed-action }
+                                        pt := TouchArea { clicked => { root.place(i); } }
+                                    }
                                     HorizontalLayout { padding-left: 12px; padding-right: 6px; spacing: 7px; opacity: p.drive && !p.mounted ? 0.65 : 1;
                                         VerticalLayout { alignment: center; Image { source: p.icon; width: 17px; height: 17px; image-fit: contain; } }
                                         Label { text: p.name; horizontal-stretch: 1; min-width: 20px; }
@@ -357,6 +400,7 @@ export component App inherits Window {
                         to-tab(i) => { root.tab(i); } add-tab => { root.tab(-1); } close-tab(i) => { root.close-tab(i); } crumb(i) => { root.crumb(i); } sort(k) => { root.sort(k); }
                         press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right && root.pick == "" { menu.show(p); } }
                         click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); }
+                        band(a, b, c, d, more) => { root.band(a, b, c, d, more); }
                     }
                 }
                 if root.pick != "": Rectangle {

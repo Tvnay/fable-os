@@ -7,14 +7,14 @@ A file manager in Rust with tabs, places, labels and undo.
 | Key | Does |
 | --- | --- |
 | Enter, Backspace | Open, go to the folder above |
-| Space, Ctrl or Shift with a click | Select several |
+| Space, Ctrl or Shift with a click, or a rectangle drawn with the mouse | Select several |
 | F2, F3, F4 | Rename, view, edit |
 | F5 | Reload |
 | F7, F8 | New folder, move to the trash (with Shift: delete forever) |
 | Ctrl+C, X, V, Z | Copy, cut, paste, undo the last move or rename |
 | Ctrl+T, W, H, F, L | New tab, close tab, hidden files, filter, command line |
 
-Dragging moves; hold Ctrl to copy. The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
+Drag files by their icon or name onto a folder or a place in the sidebar to move them; hold Ctrl to copy. Drag from anywhere else to draw the rectangle. Right click, **Move to…** asks for the folder. The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
 
 ## How it looks after your files
 

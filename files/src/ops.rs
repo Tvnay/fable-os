@@ -277,6 +277,9 @@ pub fn fits(name: &str, patterns: &[String], names: &HashMap<String, String>) ->
     patterns.is_empty() || patterns.iter().any(|p| if p.contains('/') { glob(&chars(&p.replace('/', "-")), &chars(kind)) } else { glob(&chars(p), &chars(name)) })
 }
 
+/// Is item `i` of a list with `wide` columns inside these lines and columns, both ends included?
+pub fn touched(i: i32, lines: (i32, i32), cols: (i32, i32), wide: i32) -> bool { (lines.0..=lines.1).contains(&(i / wide)) && (cols.0..=cols.1).contains(&(i % wide)) }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,6 +288,12 @@ mod tests {
     fn room(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("fable-files-{n}-{}", std::process::id())); let _ = fs::remove_dir_all(&d); fs::create_dir_all(d.join("a")).unwrap(); fs::create_dir_all(d.join("b")).unwrap(); d }
     fn read(p: PathBuf) -> String { fs::read_to_string(p).unwrap() }
 
+    #[test] fn a_rectangle_touches() {
+        let on = |lines, cols, wide| (0..10).filter(|i| touched(*i, lines, cols, wide)).collect::<Vec<_>>();
+        assert_eq!(on((2, 4), (0, 0), 1), [2, 3, 4], "a list");
+        assert_eq!(on((0, 1), (1, 2), 4), [1, 2, 5, 6], "icons");
+        assert!(on((0, 1), (2, 1), 4).is_empty(), "between two columns");
+    }
     #[test] fn patterns_choose_files() {
         let names = HashMap::from([("png".to_string(), "image-png  image-x-generic".to_string())]);
         let ok = |n: &str, p: &str| fits(n, &p.split_whitespace().map(String::from).collect::<Vec<_>>(), &names);

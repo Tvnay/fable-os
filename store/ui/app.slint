@@ -1,6 +1,6 @@
 import { Button, LineEdit, ListView, ScrollView, CheckBox, Spinner, Palette } from "std-widgets.slint";
 
-export struct Row { app: int, title: string, summary: string, icon: image, has-icon: bool, sources: [string], picked: int, installed: bool, aur: bool, letter: string }
+export struct Row { app: int, title: string, summary: string, icon: image, has-icon: bool, sources: [string], picked: int, installed: bool, aur: bool, image: bool, letter: string }
 export struct Fact { name: string, value: string }
 
 export global C {
@@ -106,6 +106,8 @@ export component App inherits Window {
     callback pick(int, int);
     callback act(int);                            // the main button of an app
     callback remove(int);
+    callback launch(int);                         // AppImages only
+    callback choose-image();
     callback update-all();
     callback build();
     callback answer(bool);
@@ -153,6 +155,11 @@ export component App inherits Window {
                     Label { text: root.problems != "" ? root.problems : root.updates < 0 ? "Checking for updates…" : root.updates == 0 ? "Everything is up to date" : "System packages and Flatpaks update together. AUR packages wait for your review."; color: root.problems != "" ? C.warn : C.dim; wrap: word-wrap; horizontal-stretch: 1; }
                     if root.updates > 0: Press { text: "Update all"; primary: true; enabled: !root.busy; clicked => { root.update-all(); } }
                 }
+                if root.tab == 1: HorizontalLayout {
+                    padding: 14px; padding-left: 20px; padding-right: 20px; padding-bottom: 4px; spacing: 12px;
+                    Label { text: "Have an app as an AppImage file? Run it once or add it to your apps."; color: C.dim; horizontal-stretch: 1; overflow: elide; }
+                    Press { text: "Open AppImage…"; enabled: !root.busy; clicked => { root.choose-image(); } }
+                }
                 if root.rows.length == 0 && root.message != "": VerticalLayout { alignment: center; vertical-stretch: 1; Label { text: root.message; color: C.dim; font-size: 15px; horizontal-alignment: center; wrap: word-wrap; } }
                 if root.rows.length > 0: ListView {
                     vertical-stretch: 1; content-y <=> root.scroll;
@@ -170,7 +177,7 @@ export component App inherits Window {
                                     Label { text: row.summary; color: C.dim; font-size: 12px; font-weight: 500; overflow: elide; }
                                     HorizontalLayout { spacing: 6px; alignment: start; for s[k] in row.sources: Chip { text: s; on: k == row.picked; clicked => { root.pick(row.app, k); } } }
                                 }
-                                VerticalLayout { alignment: center; Press { text: root.tab == 2 ? (row.aur ? "Review" : "Details") : row.installed ? "Installed" : row.aur ? "Review" : "Install"; primary: !row.installed; enabled: !root.busy || row.installed; clicked => { root.act(row.app); } } }
+                                VerticalLayout { alignment: center; Press { text: root.tab == 2 ? (row.aur ? "Review" : "Details") : row.installed ? "Installed" : row.image ? "Details" : row.aur ? "Review" : "Install"; primary: !row.installed; enabled: !root.busy || row.installed; clicked => { root.act(row.app); } } }
                             }
                         }
                     }
@@ -190,7 +197,8 @@ export component App inherits Window {
                     }
                     VerticalLayout {
                         alignment: start; spacing: 8px;
-                        if !root.app.installed: Press { text: root.app.aur ? "Review" : "Install"; primary: true; enabled: !root.busy; clicked => { root.act(root.app.app); } }
+                        if root.app.image: Press { text: root.app.installed ? "Open" : "Run Once"; clicked => { root.launch(root.app.app); } }
+                        if !root.app.installed: Press { text: root.app.aur ? "Review" : root.app.image ? "Add to Apps" : "Install"; primary: true; enabled: !root.busy; clicked => { root.act(root.app.app); } }
                         if root.app.installed: Press { text: "Remove"; enabled: !root.busy; clicked => { root.remove(root.app.app); } }
                     }
                 }
@@ -200,6 +208,7 @@ export component App inherits Window {
                     VerticalLayout { padding: 16px; spacing: 9px; for f in root.facts: HorizontalLayout { Label { width: 170px; text: f.name; color: C.dim; } Label { text: f.value; wrap: word-wrap; horizontal-stretch: 1; } } }
                 }
                 if root.app.aur: Label { text: "AUR packages are uploaded by anyone and are not checked by Arch. You will see the build files before anything runs."; color: C.warn; wrap: word-wrap; }
+                if root.app.image && !root.app.installed: Label { text: "An AppImage can read and change all your files, and nobody checks it. Only open one that you got from its maker."; color: C.warn; wrap: word-wrap; }
             }
 
             if root.page == 2: VerticalLayout {

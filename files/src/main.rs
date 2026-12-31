@@ -5,15 +5,15 @@ mod theme;
 
 use ops::{Clash, Drive, Item, Res, Sort};
 use slint::{ComponentHandle, DataTransfer, Image, Model, ModelRc, SharedString, VecModel, platform::Key};
-use std::{cell::RefCell, collections::{HashMap, HashSet}, io::Write, path::{Path, PathBuf}, process::{Command, Stdio}, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant, SystemTime}};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, io::Write, os::unix::ffi::OsStrExt, path::{Path, PathBuf}, process::{Command, Stdio}, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant, SystemTime}};
 
 slint::include_modules!();
 
 #[derive(Default)]
 struct Tab { dir: PathBuf, back: Vec<PathBuf>, forward: Vec<PathBuf> }
-struct Files { tabs: Vec<Tab>, tab: usize, items: Vec<Item>, picked: Vec<bool>, at: usize, anchor: usize, sort: Sort, down: bool, filter: String, seen: Option<SystemTime>, rows: Rc<VecModel<Row>> }
+struct Files { tabs: Vec<Tab>, tab: usize, items: Vec<Item>, picked: Vec<bool>, before: Vec<bool>, at: usize, anchor: usize, sort: Sort, down: bool, filter: String, seen: Option<SystemTime>, rows: Rc<VecModel<Row>> }
 impl Files {
-    fn new(dir: PathBuf) -> Self { Files { tabs: vec![Tab { dir, ..Default::default() }], tab: 0, items: vec![], picked: vec![], at: 0, anchor: 0, sort: Sort::Name, down: false, filter: String::new(), seen: None, rows: Default::default() } }
+    fn new(dir: PathBuf) -> Self { Files { tabs: vec![Tab { dir, ..Default::default() }], tab: 0, items: vec![], picked: vec![], before: vec![], at: 0, anchor: 0, sort: Sort::Name, down: false, filter: String::new(), seen: None, rows: Default::default() } }
     fn dir(&self) -> &Path { &self.tabs[self.tab].dir }
     fn chosen(&self) -> Vec<PathBuf> { self.items.iter().zip(&self.picked).filter(|(i, p)| **p && !i.up).map(|(i, _)| i.path.clone()).collect() }
     fn only(&mut self, i: usize) { self.picked.fill(false); if let Some(p) = self.picked.get_mut(i) { *p = true } self.at = i; self.anchor = i }
@@ -420,6 +420,16 @@ impl Ctx {
             "put-back" => self.job(move |_, _| { for i in &items { ops::put_back(i)? } Ok(format!("{} back where it was", many(items.len()))) }, |_| ()),
             "compress" => { let dir = self.dir(); if !items.is_empty() { self.job(move |stop, tell| { tell(format!("Compressing {}…", what(&items))); ops::compress(&items, &dir, stop).map(|z| format!("Made {}", name(&z))) }, |_| ()) } }
             "extract" => { let dir = self.dir(); if let [one] = &items[..] { let one = one.clone(); self.job(move |stop, tell| { tell(format!("Extracting {}…", name(&one))); ops::extract(&one, &dir, stop).map(|d| format!("Extracted to {}", name(&d))) }, |_| ()) } }
+            "move-to" => if !items.is_empty() {
+                let (dir, title) = (self.dir(), format!("Move {} to…", what(&items)));
+                std::thread::spawn(move || {
+                    let out = std::env::current_exe().and_then(|me| Command::new(me).args(["--pick", "folder", "--button", "Move Here", "--title", &title]).arg(dir).stderr(Stdio::null()).output());
+                    match out {
+                        Ok(o) => if let Some(to) = o.stdout.strip_suffix(&[0]) { let to = PathBuf::from(std::ffi::OsStr::from_bytes(to)); on_ui(move |c| c.put(items, to, true)) },
+                        Err(e) => on_ui(move |c| c.say(&format!("Could not ask for a folder: {e}"), true)),
+                    }
+                });
+            },
             "cut" | "copy" => self.hold(what_to_do == "cut"),
             "paste" => self.paste(),
             "paths" | "names" => { let t = items.iter().map(|i| if what_to_do == "names" { name(i) } else { i.to_string_lossy().into_owned() }).collect::<Vec<_>>().join("\n"); if clip("text/plain", &t) { self.say(&format!("Copied the {} of {}", if what_to_do == "names" { "name" } else { "path" }, many(items.len())), false) } }
@@ -443,6 +453,7 @@ impl Ctx {
         {
             let mut s = self.s.borrow_mut();
             let f = &mut s.pane;
+            f.before = f.picked.clone();
             if i < 0 { if !ctrl && !shift { f.picked.fill(false) } } else {
                 let i = i as usize;
                 if i >= f.items.len() { return }
@@ -516,9 +527,25 @@ impl Ctx {
         if shift { self.press(i as i32, false, true) } else { self.s.borrow_mut().pane.only(i); self.paint() }
         self.ui.invoke_reveal(i as i32);
     }
+    /// Selects what a rectangle drawn with the mouse touches; `more` keeps what was selected before it.
+    fn band(&self, lines: (i32, i32), cols: (i32, i32), more: bool) {
+        if !matches!(self.s.borrow().pick, None | Some(Pick::Many)) { return }
+        let wide = self.ui.get_cols();
+        {
+            let mut s = self.s.borrow_mut();
+            let f = &mut s.pane;
+            let new: Vec<bool> = f.items.iter().enumerate().map(|(i, x)| !x.up && (more && f.before.get(i) == Some(&true) || ops::touched(i as i32, lines, cols, wide))).collect();
+            if new == f.picked { return }
+            f.picked = new;
+        }
+        self.paint();
+    }
     fn take(&self, i: i32, copy: bool) {
-        let items = self.chosen();
         let to = { let s = self.s.borrow(); let f = &s.pane; if i < 0 { f.dir().to_path_buf() } else { let Some(x) = f.items.get(i as usize) else { return }; x.path.clone() } };
+        self.drop_in(to, copy)
+    }
+    fn drop_in(&self, to: PathBuf, copy: bool) {
+        let items = self.chosen();
         if items.contains(&to) || (!copy && items.iter().all(|x| x.parent() == Some(&to))) { return }
         self.put(items, to, !copy);
     }
@@ -601,6 +628,8 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_click, |c, i, ctrl, shift| c.click(i as usize, ctrl, shift));
     on!(on_open, |c, i| c.open(i as usize));
     on!(on_take, |c, i, copy| c.take(i, copy));
+    on!(on_take_place, |c, i, copy| { let to = c.s.borrow().places[i as usize].clone(); c.drop_in(to, copy) });
+    on!(on_band, |c, a, b, x, y, more| c.band((a, b), (x, y), more));
     on!(on_place, |c, i| c.place(i as usize));
     on!(on_eject, |c, i| c.eject(i as usize));
     on!(on_filter, |c, t| { c.s.borrow_mut().pane.filter = t.into(); c.load(None) });
@@ -622,7 +651,6 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.run()?;
     CTX.set(None);
     if pick.is_some() {
-        use std::os::unix::ffi::OsStrExt;
         let picks = std::mem::take(&mut ctx.s.borrow_mut().picks);
         let mut out = std::io::stdout().lock();
         for p in &picks { let _ = out.write_all(p.as_os_str().as_bytes()).and_then(|_| out.write_all(&[0])); }

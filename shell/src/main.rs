@@ -1318,6 +1318,22 @@ fn is_night(hour: u32, from: u32, to: u32) -> bool {
     if from <= to { (from..to).contains(&hour) } else { hour >= from || hour < to }
 }
 
+/// The right-click menu of the desktop.
+fn desktop() -> Vec<(String, Act)> {
+    [
+        ("Open Files", Act::Run("exec fable-files")),
+        ("Open Desktop Folder", Act::Run(r#"exec fable-files "$(xdg-user-dir DESKTOP)""#)),
+        ("Open Trident", Act::Run("exec trident")),
+        ("New Sticky Note", Act::Run("exec fable-notes --stickies")),
+        ("", Act::Nothing),
+        ("Change Wallpaper…", Act::Run("exec fable-settings appearance")),
+        ("Display Settings…", Act::Run("exec fable-settings display")),
+        ("System Settings…", Act::Run("exec fable-settings")),
+    ]
+    .map(|(name, act)| (name.to_owned(), act))
+    .into()
+}
+
 /// Average brightness of the wallpaper in 32 by 18 fields.
 fn light(px: &[u8], w: usize, h: usize) -> Vec<f32> {
     let mut out = Vec::with_capacity(32 * 18);
@@ -1400,6 +1416,7 @@ impl PointerHandler for Shell {
                         (_, None) if matches!(kind, Kind::Centre | Kind::News) => self.close(),
                         (0x110, Some(a)) => self.act(a, at),
                         (0x111, Some(a)) => self.context(a, at),
+                        (0x111, None) if kind == Kind::Wallpaper || WIDGETS.contains(&kind) => self.menu(at, desktop()),
                         // The middle button opens another window.
                         (0x112, Some(Act::Task(id))) => self.ui.apps.launch(&id),
                         _ => {}

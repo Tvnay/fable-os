@@ -15,7 +15,9 @@ Order agreed: Fable Store, then the core system packages, then the OS image last
 - Fable look: glass window, our icons, our name.
 
 ## Not in version 1
-Reviews and ratings, accounts, paid apps, theme picker, Snap, other distros' package managers, and AppImage. AppImage has no central catalogue to search.
+Reviews and ratings, accounts, paid apps, theme picker, Snap, and other distros' package managers.
+
+AppImage was left out too, because it has no central catalogue to search. It came later in the form that needs none: the store runs, adds and removes AppImage files that you already have.
 
 ## Must never happen
 - An AUR package gets installed without the user having seen where it comes from.

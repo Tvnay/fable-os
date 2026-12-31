@@ -22,6 +22,7 @@ pub fn installed() -> HashMap<String, String> {
     for dir in ["/var/lib/flatpak/app", &user] {
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() { all.insert(e.file_name().to_string_lossy().into(), String::new()); }
     }
+    all.extend(crate::images::installed());
     all
 }
 
@@ -63,12 +64,13 @@ pub fn install(kind: Kind, id: &str, line: &dyn Fn(&str)) -> Res<()> {
             // An old package list points at files the mirrors no longer have. Updating only one package would break others.
             .map_err(|e| if e.to_string().contains("failed to retrieve") || e.to_string().contains("failed to commit") { format!("{e}\nYour package list may be out of date. Use Updates first, then try again.").into() } else { e }),
         Kind::Flat => run("flatpak", &["install", "-y", "--noninteractive", "flathub", id], line),
-        Kind::Aur => Err("AUR packages are built after a review".into()),
+        Kind::Aur | Kind::Image => Err("This needs a review first".into()),
     }
 }
 
 /// What removing a package takes with it.
 pub fn removal(kind: Kind, id: &str) -> Res<Vec<String>> {
+    if kind == Kind::Image { return Ok(vec![id.into()]) }
     let id = checked(id)?;
     if kind == Kind::Flat { return Ok(vec![id.into()]) }
     let out = Command::new("pacman").args(["-Rsp", "--print-format", "%n", "--", id]).env("LC_ALL", "C.UTF-8").output()?;
@@ -76,6 +78,7 @@ pub fn removal(kind: Kind, id: &str) -> Res<Vec<String>> {
     Ok(String::from_utf8_lossy(&out.stdout).lines().map(String::from).collect())
 }
 pub fn remove(kind: Kind, id: &str, line: &dyn Fn(&str)) -> Res<()> {
+    if kind == Kind::Image { return crate::images::remove(id.as_ref()) }
     let id = checked(id)?;
     match kind {
         Kind::Flat => run("flatpak", &["uninstall", "-y", "--noninteractive", id], line),

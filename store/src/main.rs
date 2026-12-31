@@ -1,4 +1,5 @@
 mod aur;
+mod images;
 mod index;
 mod ops;
 #[allow(dead_code)] // the shell uses the rest
@@ -10,6 +11,7 @@ use ops::Update;
 use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -22,7 +24,7 @@ const CATEGORIES: &[(&str, &str)] = &[("Trending", ""), ("Popular", ""), ("Inter
 enum Ask { Remove(Kind, String, String), UpdateAll }
 
 struct State {
-    index: Arc<Index>, trending: Vec<Image>, installed: HashMap<String, String>, picked: HashMap<usize, usize>, icons: HashMap<usize, Option<Image>>,
+    index: Arc<Index>, file: Option<PathBuf>, trending: Vec<Image>, installed: HashMap<String, String>, picked: HashMap<usize, usize>, icons: HashMap<usize, Option<Image>>,
     list: Vec<usize>, query: String, open: Option<usize>, updates: Option<Vec<Update>>, problems: Vec<String>, plan: aur::Plan, ask: Option<Ask>, preparing: bool,
 }
 struct Ctx { ui: App, s: RefCell<State> }
@@ -46,6 +48,7 @@ fn label(s: &Source, many: bool) -> SharedString {
         Kind::Flat => "Flathub".into(),
         Kind::Aur if many => format!("AUR: {}", s.id).into(),
         Kind::Aur => "AUR".into(),
+        Kind::Image => "AppImage".into(),
     }
 }
 fn ago(t: u64) -> String {
@@ -73,7 +76,7 @@ impl State {
         let many = e.sources().filter(|s| s.kind == Kind::Aur).count() > 1;
         Row {
             app: i as i32, title: e.title.into(), summary: e.summary.into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), letter: letter(e.title),
-            sources: strings(e.sources().map(|s| label(&s, many))), picked: picked as i32, installed: self.installed.contains_key(s.id), aur: s.kind == Kind::Aur,
+            sources: strings(e.sources().map(|s| label(&s, many))), picked: picked as i32, installed: self.installed.contains_key(s.id), aur: s.kind == Kind::Aur, image: s.kind == Kind::Image,
         }
     }
 }
@@ -119,9 +122,9 @@ fn offers(x: &Index, words: &str, installed: &HashMap<String, String>) -> Vec<us
     good
 }
 fn find(words: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let x = match Index::load() {
+    let x = match Index::load(None) {
         Ok(x) => x,
-        Err(_) => { let _ = index::refresh_aur(); index::build()?; Index::load()? }
+        Err(_) => { let _ = index::refresh_aur(); index::build()?; Index::load(None)? }
     };
     for i in offers(&x, words, &ops::installed()) {
         let e = x.app(i);
@@ -166,7 +169,7 @@ impl Ctx {
             v.into_iter().map(|v| v.1).collect()
         };
         s.list = list.clone();
-        let message = if s.preparing && x.len() == 0 { "Preparing the catalogue. This takes a few seconds the first time.".to_string() }
+        let message = if s.preparing { "Preparing the catalogue. This takes a few seconds the first time.".to_string() }
             else if !q.is_empty() { format!("Nothing found for “{}”", s.query.trim()) } else { "Nothing here".into() };
         drop(s);
         ui.set_message(message.into());
@@ -181,9 +184,9 @@ impl Ctx {
             let found = x.find(u.kind, &u.id).map(|f| f.0);
             let icon = found.and_then(|i| s.icon(i));
             let title = found.map_or(u.id.as_str(), |i| x.app(i).title);
-            let from = match u.kind { Kind::Repo => "System", Kind::Flat => "Flathub", Kind::Aur => "AUR" };
+            let from = match u.kind { Kind::Repo => "System", Kind::Flat => "Flathub", _ => "AUR" };
             Row { app: -(n as i32) - 1, title: title.into(), letter: letter(title), summary: if u.old.is_empty() { u.new.clone() } else { format!("{}  →  {}", u.old, u.new) }.into(),
-                has_icon: icon.is_some(), icon: icon.unwrap_or_default(), sources: strings([from.into()]), picked: 0, installed: true, aur: u.kind == Kind::Aur }
+                has_icon: icon.is_some(), icon: icon.unwrap_or_default(), sources: strings([from.into()]), picked: 0, installed: true, aur: u.kind == Kind::Aur, image: false }
         }).collect();
         self.ui.set_message("".into());
         self.ui.set_problems(s.problems.join("\n").into());
@@ -205,9 +208,9 @@ impl Ctx {
         s.open = Some(i);
         let row = s.row(i);
         let src = s.source(i);
-        let from = match src.kind { Kind::Repo => format!("The {} repository, checked and signed by its maintainers", src.origin), Kind::Flat => "Flathub, runs in its own sandbox".into(), Kind::Aur => "The AUR, uploaded by a community member".into() };
-        let mut facts = vec![("Version", src.version.to_string()), ("Comes from", from), ("Package", src.id.into())];
-        if let Some(v) = s.installed.get(src.id).filter(|v| !v.is_empty()) { facts.insert(0, ("Installed version", v.clone())) }
+        let from = match src.kind { Kind::Repo => format!("The {} repository, checked and signed by its maintainers", src.origin), Kind::Flat => "Flathub, runs in its own sandbox".into(), Kind::Aur => "The AUR, uploaded by a community member".into(), Kind::Image => "A file from outside the store, which nobody checked".into() };
+        let mut facts = vec![("Version", src.version.to_string()), ("Comes from", from), if src.kind == Kind::Image { ("File", src.origin.into()) } else { ("Package", src.id.into()) }];
+        if let Some(v) = s.installed.get(src.id).filter(|v| !v.is_empty() && src.kind != Kind::Image) { facts.insert(0, ("Installed version", v.clone())) }
         if src.kind == Kind::Aur {
             facts.extend([("Maintainer", if src.origin.is_empty() { "Nobody".into() } else { src.origin.into() }), ("Votes", src.votes.to_string()), ("First added", ago(src.first)), ("Last changed", ago(src.modified))]);
             if src.outdated { facts.push(("Note", "Marked as out of date".into())) }
@@ -256,7 +259,15 @@ impl Ctx {
         let (kind, id, title) = { let src = s.source(i); (src.kind, src.id.to_string(), s.index.app(i).title.to_string()) };
         let (has, x) = (s.installed.contains_key(&id), s.index.clone());
         drop(s);
-        if (has && app >= 0) || (app < 0 && kind != Kind::Aur) { return self.open(i) }
+        if (has && app >= 0) || (app < 0 && kind != Kind::Aur) || (kind == Kind::Image && self.ui.get_page() == 0) { return self.open(i) }
+        if kind == Kind::Image {
+            let slot = Arc::new(Mutex::new(None));
+            let put = slot.clone();
+            return self.job(format!("Adding {title}…"), format!("{title} is with your apps now. You can delete the file you opened."), format!("Could not add {title}"), move |_| { *put.lock().unwrap() = Some(images::add(id.as_ref())?); Ok(()) }, move |c, ok| if ok {
+                c.s.borrow_mut().file = None;
+                c.read_again(slot.lock().unwrap().take().map(|l| (Kind::Image, l.display().to_string())));
+            });
+        }
         if kind != Kind::Aur { return self.job(format!("Installing {title}…"), format!("{title} is installed"), format!("Could not install {title}"), move |l| ops::install(kind, &id, l), |_, _| ()) }
         self.show_app(i);
         let slot = Arc::new(Mutex::new(None));
@@ -299,6 +310,7 @@ impl Ctx {
             Ok(all) => {
                 let others: Vec<_> = all.into_iter().filter(|n| *n != id).collect();
                 let extra = if others.is_empty() { String::new() } else { format!("\n\nThis also removes {} package{} nothing else needs: {}", others.len(), if others.len() == 1 { "" } else { "s" }, others.join(", ")) };
+                let extra = if kind == Kind::Image { "\n\nThe AppImage goes to the trash.".into() } else { extra };
                 self.ask(format!("Remove {title}? Your own files and settings stay.{extra}"), "Remove", Ask::Remove(kind, id, title));
             }
             Err(e) => { self.ui.set_failed(true); self.ui.set_status(format!("Could not remove {title}: {}", e.to_string().lines().last().unwrap_or("")).into()) }
@@ -308,7 +320,7 @@ impl Ctx {
         self.ui.set_ask("".into());
         let what = self.s.borrow_mut().ask.take();
         match what.filter(|_| yes) {
-            Some(Ask::Remove(kind, id, title)) => self.job(format!("Removing {title}…"), format!("{title} was removed"), format!("Could not remove {title}"), move |l| ops::remove(kind, &id, l), |_, _| ()),
+            Some(Ask::Remove(kind, id, title)) => self.job(format!("Removing {title}…"), format!("{title} was removed"), format!("Could not remove {title}"), move |l| ops::remove(kind, &id, l), move |c, ok| if ok && kind == Kind::Image { c.read_again(None) }),
             Some(Ask::UpdateAll) => {
                 let flat = self.s.borrow().updates.iter().flatten().any(|u| u.kind == Kind::Flat);
                 self.job("Updating the system…".into(), "Updated. Restart the computer if the kernel or desktop changed.".into(), "The update did not finish".into(), move |l| ops::update_all(flat, l), |c, _| { c.check_updates(); c.prepare() });
@@ -333,14 +345,51 @@ impl Ctx {
         self.s.borrow_mut().preparing = true;
         std::thread::spawn(|| {
             let ok = std::env::current_exe().and_then(|me| std::process::Command::new(me).arg("--index").status()).is_ok_and(|s| s.success());
-            let new = if ok { Index::load().ok() } else { None };
             on_ui(move |c| {
-                let open = { let s = c.s.borrow(); s.open.map(|i| { let src = s.source(i); (src.kind, src.id.to_string()) }) };
-                { let mut s = c.s.borrow_mut(); s.preparing = false; if let Some(x) = new.filter(|x| x.len() > 0) { s.index = Arc::new(x); s.picked.clear(); s.icons.clear(); s.open = None; } }
-                if !c.ui.get_busy() && c.ui.get_page() > 0 && !open.is_some_and(|(kind, id)| c.show_source(kind, &id)) { c.ui.set_page(0) }
+                c.s.borrow_mut().preparing = false;
+                if ok && !c.ui.get_busy() { let open = { let s = c.s.borrow(); s.open.map(|i| { let src = s.source(i); (src.kind, src.id.to_string()) }) }; c.read_again(open) }
                 c.show_list(true);
                 c.check_updates();
             });
+        });
+    }
+    /// Reads the catalogue again and shows this app in it, if one was open.
+    fn read_again(self: &Rc<Self>, open: Option<(Kind, String)>) {
+        let file = self.s.borrow().file.clone();
+        let x = Index::load(file.as_deref()).unwrap_or_else(|_| Index::empty(file.as_deref()));
+        { let mut s = self.s.borrow_mut(); s.index = Arc::new(x); s.picked.clear(); s.icons.clear(); s.open = None; }
+        if self.ui.get_page() > 0 && !open.is_some_and(|(kind, id)| self.show_source(kind, &id)) { self.ui.set_page(0) }
+        self.show_list(true);
+    }
+    /// Shows an AppImage from anywhere on the computer.
+    fn open_image(self: &Rc<Self>, file: PathBuf) {
+        let id = images::launcher_of(&file).unwrap_or(file.clone()).display().to_string();
+        self.s.borrow_mut().file = Some(file);
+        self.read_again(None);
+        if !self.show_source(Kind::Image, &id) { self.ui.set_failed(true); self.ui.set_status("This is not an AppImage, or it is damaged".into()) }
+    }
+    fn choose_image(self: &Rc<Self>) {
+        std::thread::spawn(|| {
+            use std::os::unix::ffi::OsStrExt;
+            let out = std::process::Command::new("fable-files").args(["--pick", "open", "--suit", "*.appimage", "--title", "Choose an AppImage", "--button", "Open"]).output();
+            on_ui(move |c| match out {
+                Ok(o) => if let Some(f) = o.stdout.strip_suffix(&[0]) { c.open_image(std::ffi::OsStr::from_bytes(f).into()) },
+                Err(_) => { c.ui.set_failed(true); c.ui.set_status("Choosing a file needs Fable Files, which is not installed".into()) }
+            });
+        });
+    }
+    /// Starts an AppImage. One that ends at once with an error is worth a word.
+    fn launch(self: &Rc<Self>, app: i32) {
+        let Some(i) = self.entry(app) else { return };
+        let (id, title) = { let s = self.s.borrow(); (s.source(i).id.to_string(), s.index.app(i).title.to_string()) };
+        self.ui.set_failed(false);
+        self.ui.set_status(format!("Opening {title}…").into());
+        std::thread::spawn(move || {
+            let tell = |why: Option<String>| on_ui(move |c| if !c.ui.get_busy() { c.ui.set_failed(why.is_some()); c.ui.set_status(why.map_or(String::new(), |w| format!("Could not open {title}: {w}")).into()) });
+            let mut child = match images::start(&id) { Ok(c) => c, Err(e) => return tell(Some(e.to_string())) };
+            let early = (0..50).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); child.try_wait().ok().flatten() });
+            tell(early.filter(|s| !s.success()).map(|_| "It stopped at once. The file may be damaged or made for another kind of computer".into()));
+            let _ = child.wait();
         });
     }
 }
@@ -352,9 +401,10 @@ fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::Platfo
     theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
     ui.set_categories(strings(CATEGORIES.iter().map(|c| c.0.into())));
     if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output() { ui.set_mono(String::from_utf8_lossy(&o.stdout).as_ref().into()) }
-    let index = Arc::new(Index::load().unwrap_or_else(|_| Index::empty()));
+    let file = show.filter(|s| s.0 == Kind::Image).map(|s| PathBuf::from(s.1));
+    let index = Arc::new(Index::load(file.as_deref()).unwrap_or_else(|_| Index::empty(file.as_deref())));
     let trending = slint::Model::iter(&ui.get_trending_icons()).collect();
-    let ctx = Rc::new(Ctx { ui, s: RefCell::new(State { index, trending, installed: ops::installed(), picked: HashMap::new(), icons: HashMap::new(), list: vec![], query: String::new(), open: None, updates: None, problems: vec![], plan: Default::default(), ask: None, preparing: false }) });
+    let ctx = Rc::new(Ctx { ui, s: RefCell::new(State { index, file, trending, installed: ops::installed(), picked: HashMap::new(), icons: HashMap::new(), list: vec![], query: String::new(), open: None, updates: None, problems: vec![], plan: Default::default(), ask: None, preparing: false }) });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body }) }} }
@@ -365,6 +415,8 @@ fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::Platfo
     on!(on_pick, |c, a, k| if a >= 0 { c.s.borrow_mut().picked.insert(a as usize, k as usize); if c.ui.get_page() == 1 { c.show_app(a as usize) } c.show_list(true) });
     on!(on_act, |c, a| c.act(a));
     on!(on_remove, |c, a| c.remove(a));
+    on!(on_launch, |c, a| c.launch(a));
+    on!(on_choose_image, |c| c.choose_image());
     on!(on_update_all, |c| c.ask("Update everything now? Save your work first.\n\nAUR packages are not included. Review those one by one.".into(), "Update", Ask::UpdateAll));
     on!(on_build, |c| c.build());
     on!(on_answer, |c, y| c.answer(y));
@@ -376,7 +428,7 @@ fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::Platfo
     });
     if updates { ctx.ui.set_tab(2) }
     ctx.show_list(false);
-    if let Some((kind, id)) = show && !ctx.show_source(kind, id) { ctx.ui.set_status(format!("{id} is not in the catalogue any more").into()) }
+    if let Some((kind, id)) = show && !ctx.show_source(kind, id) { ctx.ui.set_failed(kind == Kind::Image); ctx.ui.set_status(if kind == Kind::Image { format!("{id} is not an AppImage, or it is damaged") } else { format!("{id} is not in the catalogue any more") }.into()) }
     if index::is_fresh() && !index::aur_is_old() { ctx.check_updates() } else { ctx.prepare() }
     ui.invoke_focus_search();
     ui.run()?;
@@ -391,7 +443,7 @@ fn main() {
             if let Err(e) = index::refresh_aur() { eprintln!("{e}") } // offline is fine: use the last list
             if let Err(e) = if index::is_fresh() { Ok(()) } else { index::build() } { eprintln!("{e}"); std::process::exit(1) }
         }
-        Some("search") => match Index::load() {
+        Some("search") => match Index::load(None) {
             Ok(x) => {
                 let t = std::time::Instant::now();
                 let hits = x.search(&args[1..].join(" "), 12);
@@ -403,7 +455,14 @@ fn main() {
         // For the launcher: apps that could be installed, one per line.
         Some("find") => if let Err(e) = find(&args[1..].join(" ")) { eprintln!("{e}"); std::process::exit(1) },
         None | Some("updates" | "show") => if let Err(e) = window(args.first().is_some_and(|a| a == "updates"), args.get(1).zip(args.get(2)).map(|(k, id)| (Kind::of(k), id.as_str()))) { eprintln!("Could not open the window: {e}"); std::process::exit(1) },
-        Some(_) => { eprintln!("Usage: fable-store [updates | show r|f|a NAME | find WORDS | search WORDS | --index]"); std::process::exit(2) }
+        // Double click in Files: an AppImage among the apps starts, another one shows its page.
+        Some(f) if Path::new(f).is_file() => {
+            let file = Path::new(f).canonicalize().unwrap_or(f.into());
+            let known = images::launcher_of(&file).map(|l| l.display().to_string());
+            if known.is_some_and(|l| images::start(&l).is_ok()) { return }
+            if let Err(e) = window(false, Some((Kind::Image, &file.to_string_lossy()))) { eprintln!("Could not open the window: {e}"); std::process::exit(1) }
+        }
+        Some(_) => { eprintln!("Usage: fable-store [FILE.AppImage | updates | show r|f|a NAME | find WORDS | search WORDS | --index]"); std::process::exit(2) }
     }
 }
 
