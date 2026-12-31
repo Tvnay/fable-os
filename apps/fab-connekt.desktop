@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fab Connekt
+GenericName=Phone Connection
+Comment=Files, clipboard, notifications and calls between your phone and this computer
+Exec=fab-connekt %F
+Icon=fab-connekt
+Categories=Network;Utility;
+Keywords=phone;android;iphone;kde;connect;send;files;clipboard;notifications;sms;
+StartupNotify=true
+StartupWMClass=fab-connekt

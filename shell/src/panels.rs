@@ -17,6 +17,8 @@ pub const DOCK_SIDE: f32 = 40.;
 /// The gap under the dock. It belongs to the dock, so the mouse can rest at the very edge.
 pub const DOCK_GAP: f32 = 5.;
 pub const CENTRE: (f32, f32) = (308., 396.);
+/// How much taller it is with a phone.
+const PHONE: f32 = 64.;
 /// Corner radius of the controls in it.
 pub const PANE: f32 = 22.;
 /// Notifications: width of the list, height of one, and what a row of buttons adds.
@@ -239,6 +241,9 @@ impl Ui {
     }
     pub fn start_size(&self) -> (f32, f32) {
         ((self.screen.0 - 60.).min(820.), (self.screen.1 - 150.).min(600.))
+    }
+    pub fn centre_height(&self) -> f32 {
+        CENTRE.1 + if self.sys.phone.is_some() { PHONE } else { 0. }
     }
     pub fn menu_height(&self) -> f32 {
         12. + self.menu.iter().map(|m| if m.0.is_empty() { 9. } else { 28. }).sum::<f32>()
@@ -995,6 +1000,9 @@ impl Ui {
                 s.hits.insert(0, (Rect(r.0 + 6., t.1 + 14., 30., 28.), Act::Mute));
             }
             s.hits.insert(0, (Rect(t.0 - 8., t.1 + 14., t.2 + 16., 28.), act));
+        }
+        if let Some((name, charge)) = &sys.phone {
+            words(self, s, Rect(14., CENTRE.1 - 6., 280., 56.), true, "phone", name, charge, Act::Run("exec fab-connekt"));
         }
     }
 

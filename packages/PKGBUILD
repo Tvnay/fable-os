@@ -1,7 +1,7 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps)
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps fab-connekt)
 pkgver=0.8.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
@@ -28,6 +28,7 @@ build() {
     (cd "$_src/installer" && cargo build --release --locked)
     (cd "$_src/apps" && cargo build --release --locked)
     (cd "$_src/wallet" && cargo build --release --locked)
+    (cd "$_src/connekt" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
 
@@ -42,6 +43,7 @@ check() {
     (cd "$_src/installer" && cargo test --release --locked)
     (cd "$_src/apps" && cargo test --release --locked)
     (cd "$_src/wallet" && cargo test --release --locked)
+    (cd "$_src/connekt" && cargo test --release --locked)
 }
 
 package_fable-art() {
@@ -200,7 +202,7 @@ package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-session=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" "fable-apps=$pkgver" brave-bin fish fastfetch base-devel)
+    depends=("fable-session=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" "fable-apps=$pkgver" "fab-connekt=$pkgver" brave-bin fish fastfetch base-devel)
     optdepends=('fable-desktop: the same look for KDE Plasma' 'fable-lens: its lens')
     backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
@@ -250,6 +252,15 @@ package_fable-live() {
     install -Dm644 live/fable-live.rules "$pkgdir/usr/share/polkit-1/rules.d/00-fable-live.rules"
     install -Dm644 -t "$pkgdir/usr/share/applications" live/fable-setup.desktop
     install -Dm644 "$_src/installer/ui/setup.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-setup.svg"
+}
+
+package_fab-connekt() {
+    pkgdesc='Connects phones that have the KDE Connect app: files, clipboard, notifications, calls and music'
+    license=(GPL-3.0-only)
+    depends=("fable-files=$pkgver" wl-clipboard xdg-utils xdg-user-dirs fontconfig libgcc glibc)
+    install -Dm755 -t "$pkgdir/usr/bin" "${CARGO_TARGET_DIR:-$srcdir/target}"/release/fab-connekt{,d}
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$_src/apps/fab-connekt.desktop"
+    install -Dm644 "$_src/apps/ui/connekt.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fab-connekt.svg"
 }
 
 package_fable-apps() {

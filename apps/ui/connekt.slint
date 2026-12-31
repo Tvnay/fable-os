@@ -1,0 +1,105 @@
+import { ScrollView, Palette } from "std-widgets.slint";
+import { C, Label, Btn, Ask } from "kit.slint";
+export { C }
+export struct Phone { id: string, name: string, kind: string, state: string, code: string, charge: int, plugged: bool, busy: bool, says: string }
+
+component Card inherits Rectangle {
+    in property <Phone> p;
+    callback act(string);
+    border-radius: 16px; background: #ffffff12; border-width: 1px; border-color: #ffffff1c;
+    height: v.preferred-height;
+    accessible-role: groupbox; accessible-label: p.name;
+    v := VerticalLayout { padding: 16px; spacing: 14px;
+        HorizontalLayout { spacing: 14px;
+            Rectangle { width: 44px; height: 44px; border-radius: 12px; background: p.state == "here" ? C.accent : #ffffff20;
+                Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24; stroke: #ffffff; stroke-width: 1.7px; stroke-line-cap: round;
+                    commands: p.kind == "laptop" || p.kind == "desktop" ? "M4 5H20V16H4ZM2 19H22" : p.kind == "tv" ? "M3 5H21V17H3ZM8 21H16" : "M7 3H17V21H7ZM11 18H13"; }
+            }
+            VerticalLayout { alignment: center; horizontal-stretch: 1; spacing: 2px;
+                Label { text: p.name; font-size: 16px; font-weight: 700; }
+                Label { color: C.dim; text: p.says != "" ? p.says : p.state == "here" ? "Connected" : p.state == "away" ? "Not here right now" : p.state == "new" ? "Not paired" : "Pairing"; accessible-role: text; accessible-label: self.text; }
+            }
+            if p.charge >= 0: HorizontalLayout { spacing: 6px; horizontal-stretch: 0; alignment: end;
+                VerticalLayout { alignment: center; Rectangle { width: 26px; height: 13px; border-radius: 3.5px; border-width: 1.5px; border-color: #ffffffa0;
+                    Rectangle { x: 3px; y: 3px; height: 7px; width: max(1px, 20px * p.charge / 100); border-radius: 1.5px; background: p.charge <= 15 && !p.plugged ? #ff5f57 : p.plugged ? #34c759 : #ffffff; } } }
+                Label { text: p.charge + " %" + (p.plugged ? ", charging" : ""); }
+            }
+            if p.state == "new": VerticalLayout { alignment: center; Btn { text: "Pair"; strong: true; clicked => { root.act("pair"); } } }
+        }
+        if p.state == "asked" || p.state == "asks": VerticalLayout { spacing: 10px;
+            Rectangle { height: 64px; border-radius: 12px; background: #00000040;
+                Text { text: p.code; color: #f3c64f; font-size: 32px; font-weight: 700; letter-spacing: 5px; accessible-label: "Code " + p.code; } }
+            Text { color: C.dim; font-size: 13px; wrap: word-wrap; text: p.state == "asked" ? "Accept on " + p.name + " if it shows the same code." : p.name + " wants to pair. Accept only if it shows the same code."; }
+            HorizontalLayout { alignment: end; spacing: 8px;
+                Btn { text: p.state == "asked" ? "Cancel" : "Refuse"; clicked => { root.act("unpair"); } }
+                if p.state == "asks": Btn { text: "Pair"; strong: true; clicked => { root.act("pair"); } } }
+        }
+        if p.state == "here": HorizontalLayout { alignment: start; spacing: 8px;
+            Btn { text: p.busy ? "Stop" : "Send files…"; strong: true; clicked => { root.act(p.busy ? "stop" : "files"); } }
+            Btn { text: "Send clipboard"; clicked => { root.act("clip"); } }
+            Btn { text: "Make it ring"; clicked => { root.act("ring"); } }
+            Btn { text: "Unpair"; clicked => { root.act("forget"); } }
+        }
+        if p.state == "away": HorizontalLayout { alignment: start; Btn { text: "Unpair"; clicked => { root.act("forget"); } } }
+    }
+}
+
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Fab Connekt"; icon: @image-url("connekt.svg");
+    background: @linear-gradient(180deg, C.side-top, C.page 45%); default-font-size: 13px;
+    preferred-width: 640px; preferred-height: 520px; min-width: 560px; min-height: 340px;
+    in property <[Phone]> phones;
+    in property <string> error;
+    in property <string> waiting;    // files that go to the device chosen next
+    in property <bool> paired;
+    in-out property <int> sure: -1;
+    callback act(int, string); callback find();
+    VerticalLayout { x: 0; y: 0; width: 100%; height: 100%; padding: 22px; spacing: 16px;
+        HorizontalLayout { spacing: 12px;
+            VerticalLayout { horizontal-stretch: 1; spacing: 3px;
+                Text { text: "Fab Connekt"; color: C.text; font-size: 22px; font-weight: 700; }
+                Text { text: root.waiting != "" ? root.waiting : "Your phone and this computer, over your own network."; color: C.dim; }
+            }
+            VerticalLayout { alignment: center; Btn { text: "Look again"; clicked => { root.find(); } } }
+        }
+        if root.error != "": Rectangle { border-radius: 12px; background: #ff5f5733; height: e.preferred-height; e := VerticalLayout { padding: 14px; Text { text: root.error; color: C.text; wrap: word-wrap; } } }
+        ScrollView { vertical-stretch: 1;
+            VerticalLayout { alignment: start; spacing: 12px; padding-right: 10px;
+                for p[i] in root.phones: Card { p: p; act(a) => { if a == "forget" { root.sure = i; } else { root.act(i, a); } } }
+                if !root.paired && root.error == "": Rectangle { border-radius: 16px; background: #ffffff0c; height: h.preferred-height;
+                    h := VerticalLayout { padding: 18px; spacing: 8px;
+                        Text { text: "Connect your phone"; color: C.text; font-size: 15px; font-weight: 700; }
+                        Text { wrap: word-wrap; color: C.dim; text: "1.  Install the KDE Connect app on your phone and open it.\n2.  Put the phone and this computer on the same Wi-Fi.\n3.  Press Pair here, and accept on the phone if both show the same code."; }
+                        Text { wrap: word-wrap; color: C.dim; text: "Nothing appears? A firewall on this computer has to let ports 1716 to 1764 in. Networks for guests often keep devices apart."; }
+                    }
+                }
+            }
+        }
+    }
+    if root.sure >= 0 && root.sure < root.phones.length: Ask {
+        title: "Unpair " + root.phones[root.sure].name + "?"; text: "It can no longer send anything here until you pair it again.";
+        answers: ["Cancel", "Unpair"];
+        answer(a) => { if a == 1 { root.act(root.sure, "unpair"); } root.sure = -1; }
+    }
+}
+
+export component Reply inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Reply"; icon: @image-url("connekt.svg"); background: C.page; default-font-size: 13px;
+    width: 440px; height: 210px;
+    in property <string> name; in property <string> message;
+    callback send(string); callback cancel();
+    forward-focus: t;
+    VerticalLayout { x: 0; y: 0; width: 100%; height: 100%; padding: 18px; spacing: 10px;
+        Label { text: root.name; font-size: 16px; font-weight: 700; }
+        Text { text: root.message; color: C.dim; wrap: word-wrap; overflow: elide; vertical-stretch: 1; }
+        Rectangle { height: 36px; border-radius: 10px; background: #ffffff18; border-width: t.has-focus ? 2px : 1px; border-color: t.has-focus ? C.accent : #ffffff30; clip: true;
+            t := TextInput { x: 12px; width: parent.width - 24px; height: 100%; single-line: true; vertical-alignment: center; color: C.text; font-size: 14px; selection-background-color: C.accent; accessible-role: text-input; accessible-label: "Your answer";
+                accepted => { root.send(self.text); }
+                key-pressed(e) => { if e.text == Key.Escape { root.cancel(); return accept; } reject } }
+            if t.text == "": Label { x: 12px; height: 100%; text: "Your answer"; color: C.dim; }
+        }
+        HorizontalLayout { alignment: end; spacing: 8px; Btn { text: "Cancel"; clicked => { root.cancel(); } } Btn { text: "Send"; strong: true; enabled: t.text != ""; clicked => { root.send(t.text); } } }
+    }
+}

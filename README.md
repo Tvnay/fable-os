@@ -13,6 +13,8 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | [`terminal/`](terminal/) | Trident, the terminal, in Rust | Any Linux with Wayland |
 | [`apps/`](apps/) | Viewer, music and video player, text editor, calculator, system monitor and the first tour, in Rust | Any Linux with Wayland |
 | [`notes/`](notes/) | Fable Notes and sticky notes, in Rust | Any Linux with Wayland |
+| [`connekt/`](connekt/) | Fab Connekt, in Rust: files, clipboard, notifications, calls and music between phone and computer. Speaks KDE Connect's protocol, so the KDE Connect app on the phone works with it | Any Linux with Wayland |
+| [`wallet/`](wallet/) | Fable Wallet, in Rust: keeps the passwords of browsers and other programs, encrypted, and opens with the login. Takes over what is in KDE's wallet | The Fable session with Fable's login page |
 | [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates | The Fable session |
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |

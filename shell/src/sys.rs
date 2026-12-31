@@ -3,8 +3,8 @@ use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::{
     collections::HashMap,
     fs,
-    io::{BufRead, BufReader},
-    os::unix::process::CommandExt,
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::{net::UnixStream, process::CommandExt},
     path::PathBuf,
     process::{Command, Stdio},
     sync::{OnceLock, mpsc},
@@ -28,6 +28,8 @@ pub struct Status {
     /// 0..1, `None` without a dimmable screen.
     pub bright: Option<f32>,
     pub mode: Mode,
+    /// Name and battery of a phone that is connected through Fab Connekt.
+    pub phone: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,17 +103,42 @@ fn volume(s: &str) -> (f32, bool) {
 
 fn status(system: Option<&Connection>) -> Status {
     let (volume, muted) = volume(&out("wpctl get-volume @DEFAULT_AUDIO_SINK@"));
+    // Without an adapter bluetoothctl waits for seconds.
+    let blue = |cmd| if fs::read_dir("/sys/class/bluetooth").is_ok_and(|mut d| d.next().is_some()) { out(cmd) } else { String::new() };
     let ssid = out("nmcli -t -f ACTIVE,SSID dev wifi list --rescan no");
     Status {
         wifi: out("nmcli -t -f WIFI g") == "enabled",
         ssid: ssid.lines().find_map(|l| l.strip_prefix("yes:")).unwrap_or("").replace("\\:", ":"),
-        bluetooth: out("bluetoothctl show").contains("Powered: yes"),
-        device: out("bluetoothctl devices Connected").lines().next().and_then(|l| l.splitn(3, ' ').nth(2)).unwrap_or("").into(),
+        bluetooth: blue("bluetoothctl show").contains("Powered: yes"),
+        device: blue("bluetoothctl devices Connected").lines().next().and_then(|l| l.splitn(3, ' ').nth(2)).unwrap_or("").into(),
         volume,
         muted,
         bright: backlight().map(|(_, now, max)| now / max),
         mode: mode(system),
+        phone: phone().unwrap_or_default(),
     }
+}
+
+fn phone() -> Option<Option<(String, String)>> {
+    let mut s = UnixStream::connect(std::path::Path::new(&std::env::var_os("XDG_RUNTIME_DIR")?).join("fab-connekt.sock")).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+    let mut list = String::new();
+    s.write_all(b"list\n").ok()?;
+    s.read_to_string(&mut list).ok()?;
+    Some(list.lines().find_map(connected))
+}
+
+/// Reads one line of `fab-connektd`: id, name, kind, state, code, battery, charging and more.
+fn connected(line: &str) -> Option<(String, String)> {
+    let f: Vec<&str> = line.split('\t').collect();
+    (f.get(3) == Some(&"here")).then(|| {
+        let charge = match (f.get(5), f.get(6)) {
+            (Some(&"-1") | None, _) => "Connected".into(),
+            (Some(c), Some(&"1")) => format!("{c} %, charging"),
+            (Some(c), _) => format!("{c} %"),
+        };
+        (f[1].into(), charge)
+    })
 }
 
 fn worker(rx: mpsc::Receiver<Do>, tx: Sender<Msg>, session: Option<Connection>) {
@@ -425,6 +452,13 @@ pub fn start(tx: Sender<Msg>) -> mpsc::Sender<Do> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_phone() {
+        let line = |state, charge, plug| super::connected(&format!("id\tPixel\tphone\t{state}\t\t{charge}\t{plug}\t0\t")).map(|p| p.1);
+        assert_eq!([line("here", 76, 1), line("here", 5, 0), line("here", -1, 0), line("away", 76, 0)], [Some("76 %, charging".into()), Some("5 %".into()), Some("Connected".into()), None]);
+        assert_eq!(super::connected(""), None);
+    }
 
     #[test]
     fn reads_volume() {

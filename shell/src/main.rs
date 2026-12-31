@@ -360,7 +360,7 @@ impl Shell {
                 let floor = h - DOCK_GAP - self.ui.slab().1;
                 ((w - sw) / 2., BAR + ((floor - BAR - sh) / 2.).max(6.), sw, sh)
             }
-            Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, CENTRE.1),
+            Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, self.ui.centre_height()),
             Kind::News => (w - panels::NEWS - 10., BAR + 8., panels::NEWS, self.ui.news_height()),
             Kind::Menu => {
                 let mh = self.ui.menu_height();
@@ -643,6 +643,8 @@ impl Shell {
             // A value being dragged is newer than the one just read.
             Msg::Status(s) if self.drag.is_none() => {
                 self.ui.sys = s;
+                // A phone makes it taller.
+                self.settle_all(|p| p.kind == Kind::Centre);
                 self.dirty(&[Kind::Bar, Kind::Centre]);
             }
             Msg::Status(_) => {}

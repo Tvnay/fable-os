@@ -1,0 +1,23 @@
+[package]
+name = "fab-connekt"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Connects a phone to Fable OS over KDE Connect's protocol"
+
+[[bin]]
+name = "fab-connektd"
+path = "src/main.rs"
+
+[dependencies]
+getrandom = "0.3"
+libc = "0.2"
+rcgen = { version = "0.13", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zbus = "5"
+
+[profile.release]
+strip = true

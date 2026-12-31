@@ -13,7 +13,8 @@ if [ "$1" != inside ]; then
     # Its messages go to the journal, not onto the screen while it starts.
     systemd-cat -t fable /usr/lib/fable-os/fable-win "$0" inside
     status=$?
-    # The next login may be another desktop.
+    # The next login may be another desktop. Some login pages leave these two running.
+    pkill -u "$(id -u)" -x 'fable-wallet|fab-connektd'
     systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY $vars
     exit $status
 fi
@@ -35,6 +36,8 @@ fable-welcome | head -n 1
 # Sticky notes come back; without any, nothing starts.
 set -- "${XDG_DATA_HOME:-$HOME/.local/share}"/fable-os/stickies/*.txt
 if [ -e "$1" ]; then fable-notes --stickies & fi
+# Without a paired phone Fab Connekt only runs while its window is open.
+grep -qs '"paired":\[{' "${XDG_CONFIG_HOME:-$HOME/.config}/fable-os/connekt.json" && fab-connektd &
 # On the USB stick the installer opens by itself.
 if [ "$USER" = live ] && command -v fable-setup > /dev/null; then fable-setup & fi
 # Shows a new person around, once.

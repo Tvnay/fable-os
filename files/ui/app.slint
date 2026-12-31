@@ -284,6 +284,7 @@ export component App inherits Window {
             MenuSeparator {}
             if !root.archive: MenuItem { title: "Compress"; enabled: root.count > 0 && !root.trash; activated => { root.act("compress"); } }
             if root.archive: MenuItem { title: "Extract"; activated => { root.act("extract"); } }
+            MenuItem { title: "Send to Phone"; enabled: root.count > 0 && !root.trash; activated => { root.act("phone"); } }
             MenuItem { title: "Copy Paths"; enabled: root.count > 0; activated => { root.act("paths"); } }
             MenuItem { title: "Copy Names"; enabled: root.count > 0; activated => { root.act("names"); } }
             MenuItem { title: "Get Info"; enabled: root.count > 0; activated => { root.act("info"); } }

@@ -404,6 +404,7 @@ impl Ctx {
             "forward" => self.step(false),
             "reload" => { self.places(); self.load(None) }
             "hidden" => { let h = !self.ui.get_hidden(); self.ui.set_hidden(h); self.s.borrow_mut().hidden = h; self.load(None) }
+            "phone" => start(Command::new("fab-connekt").args(&items)),
             "terminal" => start(Command::new("trident").arg("--workdir").arg(self.dir())),
             "open" if self.s.borrow().pick.is_some() => self.choose(&self.ui.get_pick_name()),
             "open" => { let s = self.s.borrow(); let f = &s.pane; let one = f.picked.iter().position(|x| *x); drop(s); if items.len() == 1 { self.open(one.unwrap()) } else if !items.is_empty() { self.launch(&items) } }
