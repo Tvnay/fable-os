@@ -1,0 +1,180 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+
+export struct Row { title: string, date: string, line: string }
+
+export global C {
+    out property <color> page: #1e1e21;
+    out property <color> text: #ffffff;
+    out property <color> dim: #b9b9c2;
+    in property <color> accent: #a04ba6;
+    in property <color> side-top: #63333d;
+    in property <color> side-middle: #46263f;
+    in property <color> side-low: #34213a;
+}
+component Label inherits Text { color: C.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
+
+component Tool inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <color> ink: C.text;
+    callback clicked();
+    width: 28px; height: 28px; border-radius: 7px;
+    background: t.pressed ? self.ink.with-alpha(0.25) : t.has-hover ? self.ink.with-alpha(0.13) : transparent;
+    accessible-role: button; accessible-label: text; accessible-action-default => { root.clicked(); }
+    Path { width: 16px; height: 16px; viewbox-width: 24; viewbox-height: 24; stroke: root.ink; stroke-width: 1.7px; commands: root.glyph; }
+    t := TouchArea { clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.text}"); }
+}
+
+// Text of any length that scrolls and keeps the cursor in view.
+component Page inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <color> ink: C.text;
+    in property <length> size: 14px;
+    in property <string> hint;
+    in property <string> name;
+    callback edited();
+    public function write() { input.focus(); }
+    public function top() { view.content-y = 0; input.set-selection-offsets(0, 0); }
+    view := ScrollView {
+        content-width: self.visible-width; content-height: max(self.visible-height, input.preferred-height + 24px);
+        input := TextInput {
+            x: 0; y: 0; width: parent.visible-width; height: view.content-height;
+            single-line: false; wrap: word-wrap; font-size: root.size; color: root.ink;
+            selection-background-color: C.accent; selection-foreground-color: white; text-cursor-width: 1.5px;
+            accessible-role: text-input; accessible-label: root.name;
+            edited => { root.edited(); }
+            cursor-position-changed(p) => {
+                if p.y + view.content-y < 0 { view.content-y = -p.y; }
+                else if p.y + root.size * 2 + view.content-y > view.visible-height { view.content-y = view.visible-height - p.y - root.size * 2; }
+            }
+        }
+    }
+    if input.text == "": Label { x: 0; y: 0; text: root.hint; color: root.ink.with-alpha(0.6); font-size: root.size; }
+}
+
+export component App inherits Window {
+    title: "Fable Notes";
+    icon: @image-url("notes.svg");
+    background: C.page;
+    preferred-width: 820px; preferred-height: 540px; min-width: 520px; min-height: 320px;
+    in-out property <string> query <=> search.text;
+    in-out property <string> heading <=> head.text;
+    in-out property <string> body <=> page.text;
+    in property <[Row]> rows;
+    in property <int> current: -1;
+    in property <int> total;
+    in property <string> info;
+    in property <string> status;
+    callback search();
+    callback pick(int);
+    callback create();
+    callback delete();
+    callback edited();
+    public function write() { head.focus(); }
+    public function top() { page.top(); }
+
+    FocusScope {
+        capture-key-pressed(e) => {
+            if e.modifiers.control && e.text == "n" { root.create(); return accept; }
+            if e.modifiers.control && e.text == "f" { search.focus(); return accept; }
+            reject
+        }
+        HorizontalLayout {
+            Rectangle {
+                width: 230px; background: @linear-gradient(180deg, C.side-top, C.side-middle 60%, C.side-low);
+                VerticalLayout {
+                    HorizontalLayout {
+                        padding: 10px; spacing: 6px;
+                        Rectangle {
+                            height: 28px; border-radius: 8px; background: #ffffff22; border-width: search.has-focus ? 2px : 0px; border-color: #ffffffa0;
+                            Path { x: 8px; width: 14px; height: 14px; viewbox-width: 24; viewbox-height: 24; stroke: #ffffffc0; stroke-width: 1.6px; commands: "M10.5 4A6.500 6.500 0 1 0 10.5 17A6.500 6.500 0 1 0 10.5 4M15.5 15.500L20.5 20.5"; }
+                            if search.text == "": Label { x: 28px; height: 100%; text: "Search"; color: #ffffffc0; font-size: 12.5px; }
+                            search := TextInput {
+                                x: 28px; width: parent.width - 34px; height: 100%; color: C.text; font-size: 12.5px; vertical-alignment: center; selection-background-color: C.accent;
+                                accessible-role: text-input; accessible-label: "Search notes";
+                                edited => { root.search(); }
+                                accepted => { root.pick(0); }
+                                key-pressed(e) => { if e.text == Key.Escape { self.text = ""; root.search(); return accept; } reject }
+                            }
+                        }
+                        Tool { text: "New note"; glyph: "M12 5V19M5 12H19"; clicked => { root.create(); } }
+                    }
+                    ListView {
+                        vertical-stretch: 1;
+                        for r[i] in root.rows: Rectangle {
+                            height: 58px;
+                            accessible-role: list-item; accessible-label: r.title + ", " + r.date; accessible-item-selected: i == root.current; accessible-action-default => { root.pick(i); }
+                            Rectangle { x: 8px; y: 1px; width: parent.width - 16px; height: 56px; border-radius: 9px; background: i == root.current ? #ffffff33 : rt.has-hover ? #ffffff1a : transparent; }
+                            rt := TouchArea { clicked => { root.pick(i); } }
+                            VerticalLayout {
+                                padding-left: 18px; padding-right: 18px; alignment: center; spacing: 3px;
+                                Label { text: r.title; font-size: 13px; font-weight: 600; }
+                                HorizontalLayout { spacing: 7px; Label { text: r.date; font-size: 11px; color: #ffffffe0; horizontal-stretch: 0; min-width: self.preferred-width; } Label { text: r.line; font-size: 11px; color: #ffffffb0; min-width: 0px; horizontal-stretch: 1; } }
+                            }
+                        }
+                    }
+                    Label { height: 28px; horizontal-alignment: center; font-size: 11px; color: #ffffffb0; text: root.rows.length == 0 && search.text != "" ? "Nothing found" : root.total == 1 ? "1 note" : root.total + " notes"; }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; padding: 22px; padding-top: 10px; padding-bottom: 12px; spacing: 10px;
+                HorizontalLayout {
+                    Label { horizontal-stretch: 1; min-width: 0px; font-size: 11px; color: C.dim; text: root.status != "" ? root.status : root.info; accessible-role: text; accessible-label: self.text; }
+                    if root.current >= 0: Tool { text: "Delete note"; glyph: "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7M10 11V16M14 11V16"; clicked => { root.delete(); } }
+                    if root.current < 0: Rectangle { height: 28px; width: 1px; }
+                }
+                Rectangle {
+                    height: 32px;
+                    if head.text == "": Label { x: 0; height: 100%; text: "Title"; color: #ffffff99; font-size: 23px; font-weight: 700; }
+                    head := TextInput {
+                        width: 100%; height: 100%; font-size: 23px; font-weight: 700; color: C.text; selection-background-color: C.accent; vertical-alignment: center;
+                        accessible-role: text-input; accessible-label: "Title";
+                        edited => { root.edited(); }
+                        accepted => { page.write(); }
+                        key-pressed(e) => { if e.text == Key.DownArrow { page.write(); return accept; } reject }
+                    }
+                }
+                page := Page { vertical-stretch: 1; name: "Note"; hint: "Start writing"; size: 14.500px; edited => { root.edited(); } }
+            }
+        }
+    }
+}
+
+export component Sticky inherits Window {
+    title: "Sticky note";
+    icon: @image-url("stickies.svg");
+    in property <int> colour;
+    in-out property <string> body <=> page.text;
+    in property <string> status;
+    callback edited();
+    callback create();
+    callback delete();
+    callback paint(int);
+    public function write() { page.write(); }
+    property <[color]> papers: [#ffe27a, #ffb9cd, #a9d8ff, #bdeaa4, #d9c2ff, #dcdce2];
+    property <[string]> names: ["Yellow", "Pink", "Blue", "Green", "Purple", "Grey"];
+    property <color> ink: #2a2418;
+    background: papers[colour];
+    preferred-width: 270px; preferred-height: 250px; min-width: 210px; min-height: 140px;
+    FocusScope {
+        capture-key-pressed(e) => { if e.modifiers.control && e.text == "n" { root.create(); return accept; } reject }
+        VerticalLayout {
+            page := Page { vertical-stretch: 1; name: "Sticky note"; hint: "Write something"; ink: root.ink; size: 15px; edited => { root.edited(); } }
+            padding: 14px; padding-bottom: 6px; spacing: 6px;
+            if root.status != "": Label { text: root.status; color: root.ink; font-size: 11px; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 3px;
+                for c[i] in root.papers: Rectangle {
+                    width: 20px; height: 28px;
+                    accessible-role: button; accessible-label: root.names[i]; accessible-action-default => { root.paint(i); }
+                    Rectangle { width: 14px; height: 14px; border-radius: 7px; background: c.darker(0.08); border-width: i == root.colour ? 2px : 1px; border-color: i == root.colour ? root.ink : root.ink.with-alpha(0.35); }
+                    TouchArea { clicked => { root.paint(i); } }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Tool { ink: root.ink; text: "New sticky note"; glyph: "M12 5V19M5 12H19"; clicked => { root.create(); } }
+                Tool { ink: root.ink; text: "Delete"; glyph: "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7M10 11V16M14 11V16"; clicked => { root.delete(); } }
+            }
+        }
+    }
+}

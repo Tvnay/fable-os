@@ -2,7 +2,7 @@
 Type=Application
 Name=Fable Files
 GenericName=File Manager
-Comment=Look at, copy, move and sort your files in two panes
+Comment=Look at, copy, move and sort your files
 Exec=fable-files %U
 Icon=fable-files
 Categories=System;FileTools;FileManager;

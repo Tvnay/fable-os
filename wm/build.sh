@@ -15,4 +15,4 @@ cp "$here/../desktop/src/optics.glsl" src/backend/render/shaders/optics.glsl
 # The release asks for whole-program optimisation, which needs far more memory than a small laptop has.
 export CARGO_TARGET_DIR="$dir/target" CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_STRIP=true
 cargo build --release --locked -j"${JOBS:-3}" -p cosmic-comp
-echo "$dir/target/release/cosmic-comp"
+echo "$dir/target/release/fable-win"

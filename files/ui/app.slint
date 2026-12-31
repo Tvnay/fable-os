@@ -53,7 +53,6 @@ component Key-button inherits Rectangle {
 component Entry inherits Rectangle {
     in property <Row> it;
     in property <bool> grid;
-    in property <bool> active;
     in property <bool> current;
     in property <bool> odd;
     in property <bool> wide;
@@ -63,8 +62,8 @@ component Entry inherits Rectangle {
     callback open();
     callback take(bool);
     border-radius: grid ? 9px : 0px;
-    background: drop.has-drag ? #0a6fe0 : it.picked ? (active ? C.accent : #5a5a62) : t.has-hover ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
-    border-width: current && active ? 1px : 0px; border-color: C.accent.brighter(0.6);
+    background: drop.has-drag ? #0a6fe0 : it.picked ? C.accent : t.has-hover ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
+    border-width: current ? 1px : 0px; border-color: C.accent.brighter(0.6);
     accessible-role: list-item; accessible-label: it.name; accessible-item-selected: it.picked; accessible-description: it.dir ? "Folder" : it.size + ", " + it.date;
     if !grid: HorizontalLayout {
         padding-left: 8px; padding-right: 8px; spacing: 8px; opacity: root.it.faded ? 0.55 : 1;
@@ -111,7 +110,6 @@ component Head inherits Rectangle {
 
 component Pane inherits Rectangle {
     in property <Side> side;
-    in property <bool> active;
     in property <int> current;
     in property <bool> grid;
     in property <data-transfer> data;
@@ -157,7 +155,7 @@ component Pane inherits Rectangle {
                     property <bool> last: i == root.side.crumbs.length - 1;
                     background: !last && ct.has-hover ? #ffffff1a : transparent;
                     accessible-role: button; accessible-label: "Go to " + name; accessible-action-default => { root.crumb(i); }
-                    if last: Path { width: 100%; height: 18px; viewbox-width: self.width / 1px; viewbox-height: 18; fill: root.active ? C.accent : #55555c;
+                    if last: Path { width: 100%; height: 18px; viewbox-width: self.width / 1px; viewbox-height: 18; fill: C.accent;
                         MoveTo { x: 0; y: 0; } LineTo { x: parent.width / 1px - 9; y: 0; } LineTo { x: parent.width / 1px; y: 9; } LineTo { x: parent.width / 1px - 9; y: 18; } LineTo { x: 0; y: 18; } Close {} }
                     HorizontalLayout { padding-left: 7px; padding-right: last ? 15px : 2px; spacing: 6px; Label { text: name; font-weight: last ? 600 : 400; } if !last: Label { text: "›"; color: C.dim; } }
                     ct := TouchArea { clicked => { root.crumb(i); } }
@@ -189,7 +187,7 @@ component Pane inherits Rectangle {
                             property <int> i: line * root.cols + c;
                             x: root.grid ? c * 104px + 4px : 0px; width: root.grid ? 100px : parent.width; height: root.grid ? 96px : 21px;
                             if i < root.side.rows.length: Entry {
-                                width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; active: root.active; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data;
+                                width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data;
                                 press(c, s, r, p) => { root.press(i, c, s, r, p); }
                                 click(c, s) => { root.click(i, c, s); }
                                 open => { root.open(i); }
@@ -209,15 +207,11 @@ export component App inherits Window {
     title: "Fable Files";
     icon: @image-url("files.svg");
     background: C.page;
-    preferred-width: 1080px; preferred-height: 540px; min-width: 640px; min-height: 380px;
+    preferred-width: 860px; preferred-height: 540px; min-width: 560px; min-height: 380px;
     default-font-size: 12px;
 
-    in-out property <Side> left;
-    in-out property <Side> right;
-    in-out property <int> left-current;
-    in-out property <int> right-current;
-    in-out property <int> active;                  // 0 left, 1 right
-    in-out property <bool> two: true;
+    in-out property <Side> side;
+    in-out property <int> current;
     in-out property <bool> grid;
     in-out property <bool> hidden;
     in-out property <bool> show-places: true;
@@ -241,19 +235,18 @@ export component App inherits Window {
     in property <string> ask-text;
     in property <bool> ask-field;
     in property <[string]> ask-buttons;
-    out property <int> left-cols: l.cols;
-    out property <int> right-cols: r.cols;
+    out property <int> cols: l.cols;
 
     callback act(string);
     callback key(string, bool, bool) -> bool;
-    callback tab(int, int);
-    callback close-tab(int, int);
-    callback crumb(int, int);
-    callback sort(int, int);
-    callback press(int, int, bool, bool);
-    callback click(int, int, bool, bool);
-    callback open(int, int);
-    callback take(int, int, bool);
+    callback tab(int);
+    callback close-tab(int);
+    callback crumb(int);
+    callback sort(int);
+    callback press(int, bool, bool);
+    callback click(int, bool, bool);
+    callback open(int);
+    callback take(int, bool);
     callback place(int);
     callback eject(int);
     callback filter(string);
@@ -262,7 +255,7 @@ export component App inherits Window {
     callback label(int);
     callback answer(int, string);
 
-    public function reveal(p: int, i: int) { if p == 0 { l.reveal(i); } else { r.reveal(i); } }
+    public function reveal(i: int) { l.reveal(i); }
     public function focus-list() { keys.focus(); }
     public function focus-filter() { search.focus(); }
     public function focus-command() { line.focus(); }
@@ -323,7 +316,6 @@ export component App inherits Window {
                         VerticalLayout { alignment: center; HorizontalLayout { spacing: 3px;
                             Tool { text: "Hidden files"; on: root.hidden; glyph: "M2.5 12C7 5 17 5 21.5 12C17 19 7 19 2.5 12M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9"; clicked => { root.act("hidden"); } }
                             Tool { text: "Places"; on: root.show-places; glyph: "M3 5H21V19H3ZM9 5V19"; clicked => { root.show-places = !root.show-places; } }
-                            Tool { text: "Two panes"; on: root.two; glyph: "M3 5H21V19H3ZM12 5V19"; clicked => { root.act("two"); } }
                             Tool { text: "Terminal"; glyph: "M3 4H21V20H3ZM7 9L10 12L7 15M12 15H16"; clicked => { root.act("terminal"); } }
                         } }
                         VerticalLayout { alignment: center; padding-left: 8px; search := LineEdit { width: 150px; height: 27px; font-size: 12px; placeholder-text: "Filter this folder"; accessible-label: "Filter this folder"; edited(t) => { root.filter(t); } accepted => { keys.focus(); }
@@ -353,19 +345,11 @@ export component App inherits Window {
                         }
                     }
                     l := Pane {
-                        horizontal-stretch: 1; preferred-width: 200px; side: root.left; active: root.active == 0; current: root.left-current; grid: root.grid; data: root.data;
+                        horizontal-stretch: 1; preferred-width: 200px; side: root.side; current: root.current; grid: root.grid; data: root.data;
                         visible: true;
-                        to-tab(i) => { root.tab(0, i); } add-tab => { root.tab(0, -1); } close-tab(i) => { root.close-tab(0, i); } crumb(i) => { root.crumb(0, i); } sort(k) => { root.sort(0, k); }
-                        press(i, c, s, right, p) => { keys.focus(); root.press(0, i, c, s); if right { menu.show(p); } }
-                        click(i, c, s) => { root.click(0, i, c, s); } open(i) => { root.open(0, i); } take(i, copy) => { root.take(0, i, copy); }
-                    }
-                    Rectangle { width: root.two ? 5px : 0px; background: C.bar; }
-                    r := Pane {
-                        horizontal-stretch: root.two ? 1 : 0; preferred-width: root.two ? 200px : 0px; max-width: root.two ? 10000px : 0px; min-width: 0px; side: root.right; active: root.active == 1; current: root.right-current; grid: root.grid; data: root.data;
-                        visible: root.two;
-                        to-tab(i) => { root.tab(1, i); } add-tab => { root.tab(1, -1); } close-tab(i) => { root.close-tab(1, i); } crumb(i) => { root.crumb(1, i); } sort(k) => { root.sort(1, k); }
-                        press(i, c, s, right, p) => { keys.focus(); root.press(1, i, c, s); if right { menu.show(p); } }
-                        click(i, c, s) => { root.click(1, i, c, s); } open(i) => { root.open(1, i); } take(i, copy) => { root.take(1, i, copy); }
+                        to-tab(i) => { root.tab(i); } add-tab => { root.tab(-1); } close-tab(i) => { root.close-tab(i); } crumb(i) => { root.crumb(i); } sort(k) => { root.sort(k); }
+                        press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right { menu.show(p); } }
+                        click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); }
                     }
                 }
                 Rectangle {
@@ -378,11 +362,11 @@ export component App inherits Window {
                             spacing: 7px;
                             Key-button { key: "F3"; text: "View"; enabled: root.count > 0; clicked => { root.act("open"); } }
                             Key-button { key: "F4"; text: "Edit"; enabled: root.count > 0; clicked => { root.act("edit"); } }
-                            Key-button { key: "F5"; text: "Copy"; enabled: root.count > 0 && root.two && !root.busy; clicked => { root.act("copy-over"); } }
-                            Key-button { key: "F6"; text: "Move"; enabled: root.count > 0 && root.two && !root.busy; clicked => { root.act("move-over"); } }
+                            Key-button { text: "Copy"; enabled: root.count > 0; clicked => { root.act("copy"); } }
+                            Key-button { text: "Cut"; enabled: root.count > 0; clicked => { root.act("cut"); } }
+                            Key-button { text: "Paste"; enabled: !root.trash && !root.busy; clicked => { root.act("paste"); } }
                             Key-button { key: "F7"; text: "New Folder"; enabled: !root.trash; clicked => { root.act("mkdir"); } }
                             Key-button { key: "F8"; text: root.trash ? "Delete" : "Trash"; enabled: root.count > 0; clicked => { root.act(root.trash ? "delete" : "trash"); } }
-                            Key-button { text: "Close"; clicked => { root.act("close"); } }
                         }
                         HorizontalLayout {
                             spacing: 10px;

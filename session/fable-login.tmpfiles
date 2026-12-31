@@ -1,0 +1,2 @@
+# Remembers who logged in last
+d /var/lib/fable-login 0700 greeter greeter

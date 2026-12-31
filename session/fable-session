@@ -9,7 +9,7 @@ if [ "$1" != inside ]; then
     export XDG_CONFIG_DIRS="$share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
     # KDE apps keep their icons, colours and "Open with" lists.
     export XDG_MENU_PREFIX=plasma- QT_QPA_PLATFORMTHEME=kde
-    /usr/lib/fable-os/fable-wm "$0" inside
+    /usr/lib/fable-os/fable-win "$0" inside
     status=$?
     # The next login may be another desktop.
     systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY $vars
@@ -17,7 +17,12 @@ if [ "$1" != inside ]; then
 fi
 
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
+# Says a word when it covers the screen, so the desktop builds up behind it. Without the welcome it ends at once.
+fable-welcome | head -n 1
 /usr/lib/polkit-kde-authentication-agent-1 &
+# Sticky notes come back; without any, nothing starts.
+set -- "${XDG_DATA_HOME:-$HOME/.local/share}"/fable-os/stickies/*.txt
+if [ -e "$1" ]; then fable-notes --stickies & fi
 lock=fable-lock
 # Fable Settings writes the minutes and stops swayidle, which then starts again with the new time. 0 is never.
 while kill -0 $$ 2>/dev/null; do

@@ -17,7 +17,7 @@ cups cups-pk-helper system-config-printer gutenprint foomatic-db foomatic-db-gut
 ufw
 
 # Fable's own desktop
-fable-session fable-files fable-settings fable-boot fable-store fable-os
+fable-session fable-login fable-files fable-settings fable-notes fable-boot fable-store fable-os
 wlr-randr accountsservice
 swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic polkit-kde-agent plasma-integration
 

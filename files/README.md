@@ -2,15 +2,14 @@
 
 ![Fable Files](../docs/files.png)
 
-A two-pane file manager in Rust. Open a folder on each side, then copy or move between them with one key or by dragging.
+A file manager in Rust with tabs, places, labels and undo.
 
 | Key | Does |
 | --- | --- |
-| Tab | Switch panes |
 | Enter, Backspace | Open, go to the folder above |
 | Space, Ctrl or Shift with a click | Select several |
 | F2, F3, F4 | Rename, view, edit |
-| F5, F6 | Copy or move to the other pane |
+| F5 | Reload |
 | F7, F8 | New folder, move to the trash (with Shift: delete forever) |
 | Ctrl+C, X, V, Z | Copy, cut, paste, undo the last move or rename |
 | Ctrl+T, W, H, F, L | New tab, close tab, hidden files, filter, command line |

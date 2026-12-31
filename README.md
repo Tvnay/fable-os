@@ -7,9 +7,10 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | Part | What it is | Works on |
 | --- | --- | --- |
 | [`shell/`](shell/) | Fable's own bar, dock, Dynamic Island, Start menu, control centre, widgets and notifications, in Rust | Arch and Arch-based systems, as a separate login |
-| [`wm/`](wm/) | The window manager under it, in Rust: cosmic-comp with the glass lens and Mac-style window buttons | Same |
+| [`wm/`](wm/) | The window manager under it, in Rust: cosmic-comp with the glass lens and Mac-style window buttons, jelly windows and animations | Same |
 | [`desktop/`](desktop/) | The same look for people who stay on KDE Plasma: top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
-| [`files/`](files/) | Fable Files, a two-pane file manager in Rust | Any Linux with Wayland |
+| [`files/`](files/) | Fable Files, the file manager, in Rust | Any Linux with Wayland |
+| [`notes/`](notes/) | Fable Notes and sticky notes, in Rust | Any Linux with Wayland |
 | [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates | The Fable session |
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
@@ -41,11 +42,11 @@ Or for your user only, without root:
 1. Desktop: done, first version
 2. Fable Store: done, first version
 3. System packages: done, first version. Next: a package repository, so updates arrive with `pacman -Syu`
-4. Fable's own desktop in Rust: first version, as a separate login. Fable Settings with themes, lock screen, boot menu and loading screen: done, first version. Next: a login screen and a terminal
+4. Fable's own desktop in Rust: first version, as a separate login. Fable Settings with themes, lock screen, boot menu and loading screen: done, first version. A login page is written and waits for its first real computer. Next: a terminal
 5. An installable OS image on plain Arch
 
 This is an early project, tested on one laptop with Plasma 6.8. Read what the scripts do before you run them.
 
 ## Licences
 
-`store/`, `files/` and `settings/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.
+`store/`, `files/`, `settings/` and `notes/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.

@@ -129,6 +129,8 @@ impl Ctx {
             }
             let mut done = vec![];
             for (p, here) in pages::wallpapers() { if let Some(b) = small(&p, 480) { done.push((b, p.to_string_lossy().into_owned(), here)) } }
+            // The pictures were large; without this the program would keep their memory.
+            unsafe { libc::malloc_trim(0) };
             on_ui(move |c| if PAGES[c.page()].0 == "appearance" {
                 c.ui.set_pictures(ModelRc::new(VecModel::from_iter(done.into_iter().map(|(b, path, here)| Picture { image: Image::from_rgb8(b), path: path.into(), here }))));
             });
@@ -204,6 +206,7 @@ fn window(first: usize) -> Result<(), slint::PlatformError> {
         if let Some((id, kind)) = r { if kind == Kind::Slider { c.slid.set(Some(Instant::now())) } c.send(id, v.into()) }
     });
     on!(on_press, |c, i, b| c.press(i as usize, b == 1));
+    on!(on_search, |c, q| c.ui.set_hits(ModelRc::new(VecModel::from_iter(pages::search(&q).into_iter().map(|(page, name)| Hit { page: page as i32, name: name.into() })))));
     on!(on_look, |c, id| c.send(format!("theme|{id}"), String::new()));
     on!(on_picture, |c, p| c.send(format!("picture|{p}"), String::new()));
     on!(on_answer, |c, y, t| c.answer(y, &t));

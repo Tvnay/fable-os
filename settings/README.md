@@ -2,12 +2,13 @@
 
 ![Fable Settings](../docs/settings.png)
 
-The settings of Fable OS in one Rust program: Wi-Fi, Bluetooth, Appearance, Display, Sound, Notifications, Battery, Keyboard & Mouse, Default Apps, Users, Updates and About.
+The settings of Fable OS in one Rust program: Wi-Fi, Bluetooth, Appearance, Dynamic Island, Animations, Display, Sound, Notifications, Battery, Keyboard & Mouse, Default Apps, Users, Updates and About.
 
-`fable-settings` opens it. Add a page to go straight there: `wifi`, `bluetooth`, `appearance`, `display`, `sound`, `notifications`, `battery`, `input`, `apps`, `users`, `updates`, `about`.
+`fable-settings` opens it. Add a page to go straight there: `wifi`, `bluetooth`, `appearance`, `island`, `animations`, `display`, `sound`, `notifications`, `battery`, `input`, `apps`, `users`, `updates`, `about`.
 
 ## Good to know
 
+- Search at the top left finds single settings, also under other names: “wiggle” leads to Jelly windows.
 - A theme on the Appearance page sets the accent colour, the sidebars and the wallpaper. The desktop, Settings, Files and the Store follow at once. KDE apps keep their colours.
 - A new resolution, size or rotation goes back by itself after 15 seconds unless you press Keep, so a black screen fixes itself.
 - Wi-Fi passwords go straight to NetworkManager, never onto a command line where other programs could read them.

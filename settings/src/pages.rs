@@ -5,10 +5,82 @@ use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
 
-pub const PAGES: [(&str, &str); 12] = [
-    ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
+pub const PAGES: [(&str, &str); 14] = [
+    ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("island", "Dynamic Island"), ("animations", "Animations"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
     ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("apps", "Default Apps"), ("users", "Users"), ("updates", "Updates"), ("about", "About"),
 ];
+/// What the search finds besides the names of the pages: page, setting, and other words for it.
+const FIND: [(&str, &str, &str); 42] = [
+    ("wifi", "Join a network", "internet password connect wireless hotspot"), ("wifi", "Forget a network", "internet remove"),
+    ("bluetooth", "Pair a device", "headphones earbuds mouse connect"),
+    ("appearance", "Theme", "colour color accent dark"), ("appearance", "Wallpaper", "background picture desktop photo"), ("appearance", "Dock size", "icons bigger smaller taskbar"),
+    ("appearance", "Widgets", "clock calendar desktop"), ("appearance", "Put widgets back", "move position reset"), ("appearance", "Weather", "city forecast temperature"),
+    ("island", "Glass style", "clear frosted black transparent notch"), ("island", "Blackness", "opacity transparent dark notch"), ("island", "While sound plays", "music wave bars visualiser audio"),
+    ("island", "Show charging", "battery notch"), ("island", "Show calls", "microphone phone meeting notch"), ("island", "Timer", "alarm minutes countdown"),
+    ("animations", "Jelly windows", "wobble wiggle move effect"), ("animations", "Minimise", "genie pour dock effect minimize"), ("animations", "Maximise", "effect maximize fullscreen"),
+    ("animations", "Open windows", "effect launch"), ("animations", "Speed", "slow fast effect"), ("animations", "Welcome writing", "hello login fable start"),
+    ("display", "Brightness", "light screen dim"), ("display", "Resolution", "screen monitor size refresh rate hz"), ("display", "Scale", "bigger text zoom"), ("display", "Rotation", "turn screen"),
+    ("sound", "Volume", "speaker loud mute headphones output"), ("sound", "Microphone", "input mute"),
+    ("notifications", "Focus", "do not disturb silent quiet"),
+    ("battery", "Power mode", "saver balanced plus ultra performance speed"), ("battery", "Lock the screen", "timeout idle minutes password"), ("battery", "Battery health", "capacity charge"),
+    ("input", "Keyboard layout", "language typing"), ("input", "Key repeat", "delay speed typing"), ("input", "Touchpad", "tap click scrolling gestures"), ("input", "Mouse", "pointer speed left handed scrolling"),
+    ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video"),
+    ("users", "Password", "account change login"), ("users", "Add an account", "person family user"),
+    ("updates", "Check for updates", "upgrade new version packages"),
+    ("about", "Computer name", "host rename"), ("about", "Memory and processor", "ram cpu version system info"),
+];
+/// Place in `PAGES` and what to call it, best first.
+pub fn search(query: &str) -> Vec<(usize, &'static str)> {
+    let q = query.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    if words.is_empty() { return vec![] }
+    let place = |id: &str| PAGES.iter().position(|p| p.0 == id);
+    let all = PAGES.iter().map(|p| (p.0, p.1, "")).chain(FIND);
+    let mut hits: Vec<(u8, usize, &str)> = all.filter_map(|(id, name, more)| {
+        let i = place(id)?;
+        let (low, more) = (name.to_lowercase(), format!("{} {more}", PAGES[i].1.to_lowercase()));
+        if !words.iter().all(|w| low.contains(w) || more.split(' ').any(|m| m.starts_with(w))) { return None }
+        Some((if low.starts_with(&q) { 0 } else if words.iter().all(|w| low.contains(w)) { 1 } else { 2 }, i, name))
+    }).collect();
+    hits.sort_by_key(|h| h.0);
+    hits.into_iter().map(|h| (h.1, h.2)).take(14).collect()
+}
+
+/// Settings with a list to pick from: file, and each choice with what is written for it. The first is the usual one.
+const PICKS: [(&str, &[(&str, &str)]); 4] = [
+    ("island-glass", &[("Black", ""), ("Clear glass", "clear"), ("Frosted glass", "frosted")]),
+    ("island-wave", &[("Flowing wave", "wave"), ("Bars", "bars"), ("Nothing", "off")]),
+    ("minimise-effect", &[("Pour into the dock", "genie"), ("Shrink", "scale"), ("None", "off")]),
+    ("animation-speed", &[("Normal", "normal"), ("Slow", "slow"), ("Fast", "fast")]),
+];
+fn pick(file: &str, title: &str, sub: &str) -> Row {
+    let list = PICKS.iter().find(|p| p.0 == file).map_or(&[][..], |p| p.1);
+    let now = conf::text(file);
+    choice(&format!("pick|{file}"), title, sub, list.iter().map(|l| l.0), list.iter().position(|l| l.1 == now).unwrap_or(0))
+}
+fn switch(file: &str, title: &str, sub: &str) -> Row { toggle(&format!("switch|{file}"), title, sub, conf::flag(file, true)) }
+
+fn island() -> Rows {
+    vec![
+        pick("island-glass", "Glass style", "Clear glass bends what is behind it, frosted glass blurs it").head("Look"),
+        slider("island-opacity", "Blackness", conf::text("island-opacity").parse::<f32>().unwrap_or(100.) / 100.),
+        pick("island-wave", "While sound plays", ""),
+        switch("island-charging", "Show charging", "When the charger is plugged in").head("What it shows"),
+        switch("island-calls", "Show calls", "While an app uses the microphone"),
+        button("timer", "Timer", "You can also click the island to start one", "Start…").head("Timer").ask("How many minutes?".into(), "", "Start", Some("5"), false),
+    ]
+}
+fn animations() -> Rows {
+    vec![
+        switch("jelly", "Jelly windows", "Windows wobble when you move them").head("Windows"),
+        pick("minimise-effect", "Minimise", "How a window goes to its icon in the dock, and comes back"),
+        switch("maximise-effect", "Maximise", "Windows glide to their new size"),
+        switch("open-effect", "Open windows", "New windows grow into place"),
+        pick("animation-speed", "Speed", ""),
+        switch("welcome", "Welcome writing", "Writes “fable” in glass over your wallpaper after you log in").head("Login"),
+    ]
+}
+
 /// Pages where things change by themselves: devices come and go, volume keys are pressed.
 pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetooth" | "display" | "sound" | "battery" | "updates") }
 
@@ -70,6 +142,8 @@ impl Sys {
             "wifi" => wifi_page(),
             "bluetooth" => bluetooth(),
             "appearance" => self.appearance(),
+            "island" => island(),
+            "animations" => animations(),
             "display" => display(),
             "sound" => sound(),
             "notifications" => vec![
@@ -123,6 +197,21 @@ impl Sys {
             }
             "dock" => { conf::save("dock-size", &format!("{}", (DOCK.0 + v.parse::<f32>().unwrap_or(0.5) * (DOCK.1 - DOCK.0)).round()))?; tell_shell(&["reload"]); Ok(String::new()) }
             "widgets" => { conf::save("widgets", if on(v) { "on" } else { "off" })?; tell_shell(&["reload"]); Ok(String::new()) }
+            "widgets-home" => { conf::save("widget-places", "")?; tell_shell(&["reload"]); Ok(String::new()) }
+            "switch" => { conf::save(x, if on(v) { "on" } else { "off" })?; tell_shell(&["reload"]); Ok(String::new()) }
+            "pick" => {
+                let p = PICKS.iter().find(|p| p.0 == x).ok_or("Unknown setting")?;
+                conf::save(x, p.1[pick.min(p.1.len() - 1)].1)?;
+                // Glass cannot be seen through black, and black should be black.
+                if x == "island-glass" { conf::save("island-opacity", if pick == 0 { "100" } else { "25" })? }
+                tell_shell(&["reload"]);
+                Ok(String::new())
+            }
+            "island-opacity" => { conf::save(id, &format!("{}", (v.parse::<f32>().unwrap_or(1.).clamp(0., 1.) * 100.).round()))?; tell_shell(&["reload"]); Ok(String::new()) }
+            "timer" => match v.trim().parse::<u32>() {
+                Ok(m @ 1..=1440) => { run(&["fable-shell", "timer", &m.to_string()]).map_err(|_| "The timer needs the Fable desktop".to_owned())?; Ok(format!("The timer rings in {m} min")) }
+                _ => Err("Type a number of minutes, up to 1440".into()),
+            },
             "city-find" => {
                 if v.trim().is_empty() { self.cities.clear(); return Ok(String::new()) }
                 let text = run(&["curl", "-sfG", "-m", "15", "--data-urlencode", &format!("name={}", v.trim()), "https://geocoding-api.open-meteo.com/v1/search?count=6&format=json"]).map_err(|_| "The list of cities could not be reached".to_owned())?;
@@ -210,7 +299,8 @@ impl Sys {
         let mut r = vec![
             button("picture-pick", "Another picture", "PNG or JPEG", "Choose…"),
             slider("dock", "Dock size", (conf::text("dock-size").parse().unwrap_or(42.) - DOCK.0) / (DOCK.1 - DOCK.0)).head("Desktop"),
-            toggle("widgets", "Widgets", "Clock, calendar and weather on the desktop", conf::flag("widgets", true)),
+            toggle("widgets", "Widgets", "Clock, calendar and weather on the desktop. Drag one to move it", conf::flag("widgets", true)),
+            button("widgets-home", "Put widgets back", "To the top left corner", "Put back"),
         ];
         let place = conf::text("weather").lines().next().unwrap_or("").to_owned();
         r.push(button("city-find", "Weather", if place.is_empty() { "No city yet" } else { &place }, "Change…").head("Weather")
@@ -530,6 +620,14 @@ mod tests {
         let v: Vec<Value> = serde_json::from_str(r#"[{"name":"eDP-1","modes":[{"width":800,"height":600,"refresh":60.0,"current":false},{"width":1366,"height":768,"refresh":60.059,"current":true}]}]"#).unwrap();
         assert_eq!(modes(&v, "eDP-1"), [("1366 × 768, 60.06 Hz".into(), "1366x768@60.059Hz".into(), true), ("800 × 600, 60 Hz".into(), "800x600@60Hz".into(), false)]);
         assert!(modes(&v, "x").is_empty());
+    }
+    #[test] fn finds_settings() {
+        for f in FIND { assert!(PAGES.iter().any(|p| p.0 == f.0), "{}", f.0) }
+        let first = |q: &str| search(q).first().map(|h| (PAGES[h.0].0, h.1));
+        assert_eq!(first("wall"), Some(("appearance", "Wallpaper")));
+        assert_eq!(first("wiggle"), Some(("animations", "Jelly windows")));
+        assert_eq!(first("Island opacity"), Some(("island", "Blackness")));
+        assert_eq!((first("  "), first("zzz")), (None, None));
     }
     #[test] fn reads_cities() {
         assert_eq!(cities(r#"{"results":[{"name":"Paris","admin1":"Ile-de-France","country":"France","latitude":48.5,"longitude":2.25}]}"#), [["Paris, Ile-de-France, France".to_owned(), "48.5".into(), "2.25".into()]]);

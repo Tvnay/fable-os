@@ -3,13 +3,15 @@
 ![Konsole in the Fable window manager](../docs/window-manager.png)
 
 The window manager of the Fable OS session: [cosmic-comp](https://github.com/pop-os/cosmic-comp) `epoch-1.12.0` with the Fable look added.
-The `fable-session` package installs it as `/usr/lib/fable-os/fable-wm`, next to any other desktop.
+The `fable-session` package installs it as `/usr/lib/fable-os/fable-win`, next to any other desktop.
 
 | Added by `fable.patch` | |
 | --- | --- |
 | Lens glass | Bends what is behind a pane, with the same optics as the Plasma desktop (`desktop/src/optics.glsl`). The bar, dock and widgets are clear; windows are frosted so text stays readable. |
 | Window buttons | Close, minimise and zoom on the left. Symbols appear under the pointer; the buttons are grey when the window is not active. |
 | Several panes per panel | A panel gets one piece of glass for every rectangle of its blur region, as in the control centre. |
+| Animations | Windows wobble like jelly while you move them, pour into their dock icon, glide when maximised and grow when opened. Each can be switched off in Fable Settings. |
+| Sticky notes | Fable Stickies come back at the place and size they had, kept in `~/.config/fable-os/sticky-places/`. An app cannot do that by itself on Wayland. |
 | Shortcuts in a session | Keyboard shortcuts also work when it is started with the shell as its one program. |
 | Window size | A new window that fits the screen opens at the size it asks for, in the middle. |
 | One pane per window | Title bar and content share one sheet of glass, with a light tint so the title stays readable. |
@@ -24,7 +26,7 @@ Needs Rust, clang, and the development files for libseat, libinput, libdisplay-i
 
 ```sh
 ./build.sh
-XDG_DATA_DIRS=$PWD/defaults:/usr/local/share:/usr/share COSMIC_BACKEND=winit ~/.cache/fable-wm/target/release/cosmic-comp konsole
+XDG_DATA_DIRS=$PWD/defaults:/usr/local/share:/usr/share COSMIC_BACKEND=winit ~/.cache/fable-wm/target/release/fable-win konsole
 ```
 
 This opens it in a window on your current desktop.

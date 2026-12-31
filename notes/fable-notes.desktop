@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Notes
+GenericName=Notes
+Comment=Write notes and find them again
+Exec=fable-notes
+Icon=fable-notes
+Categories=Utility;TextEditor;
+Keywords=notes;write;text;memo;
+StartupNotify=true
+StartupWMClass=fable-notes

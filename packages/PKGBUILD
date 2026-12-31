@@ -1,8 +1,8 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-boot fable-os)
-pkgver=0.4.0
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-login fable-boot fable-os)
+pkgver=0.5.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
@@ -22,6 +22,7 @@ build() {
     (cd "$_src/store" && cargo build --release --locked)
     (cd "$_src/files" && cargo build --release --locked)
     (cd "$_src/settings" && cargo build --release --locked)
+    (cd "$_src/notes" && cargo build --release --locked)
     (cd "$_src/shell" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
@@ -31,6 +32,7 @@ check() {
     (cd "$_src/store" && cargo test --release --locked)
     (cd "$_src/files" && cargo test --release --locked)
     (cd "$_src/settings" && cargo test --release --locked)
+    (cd "$_src/notes" && cargo test --release --locked)
     (cd "$_src/shell" && cargo test --release --locked)
 }
 
@@ -50,17 +52,17 @@ package_fable-art() {
 }
 
 package_fable-session() {
-    pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu, control centre and lock screen in Rust'
+    pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu, control centre, welcome and lock screen in Rust'
     license=(GPL-3.0-only)
-    depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
-        networkmanager bluez-utils wireplumber power-profiles-daemon curl xdg-utils xdg-user-dirs
+    depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-notes=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
+        networkmanager bluez-utils wireplumber libpulse pipewire-audio sound-theme-freedesktop power-profiles-daemon curl xdg-utils xdg-user-dirs
         polkit polkit-kde-agent pam swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
     optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'plasma-systemmonitor: task manager')
     backup=(etc/pam.d/fable-lock)
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
-    install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/cosmic-comp" "$f/fable-wm"
+    install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/fable-win" "$f/fable-win"
     install -m755 "$t/fable-power" "$f/"
-    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$_src/session/fable-session"
+    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$t/fable-welcome" "$_src/session/fable-session"
     install -Dm644 "$_src/session/fable-lock.pam" "$pkgdir/etc/pam.d/fable-lock"
     mkdir -p "$d/xdg"
     cp -r "$_src/wm/defaults/cosmic" "$d/"
@@ -113,7 +115,7 @@ package_fable-store() {
 }
 
 package_fable-files() {
-    pkgdesc='Two-pane file manager of Fable OS'
+    pkgdesc='File manager of Fable OS'
     license=(GPL-3.0-only)
     depends=("fable-art=$pkgver" glib2 shared-mime-info libarchive udisks2 util-linux wl-clipboard konsole fontconfig libgcc glibc)
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-files" "$pkgdir/usr/bin/fable-files"
@@ -130,6 +132,27 @@ package_fable-settings() {
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-settings" "$pkgdir/usr/bin/fable-settings"
     install -Dm644 "$_src/settings/fable-settings.desktop" "$pkgdir/usr/share/applications/fable-settings.desktop"
     install -Dm644 "$_src/settings/ui/settings.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-settings.svg"
+}
+
+package_fable-notes() {
+    pkgdesc='Notes and sticky notes of Fable OS'
+    license=(GPL-3.0-only)
+    depends=(glib2 fontconfig libgcc glibc)
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-notes" "$pkgdir/usr/bin/fable-notes"
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$_src"/notes/fable-{notes,stickies}.desktop
+    install -Dm644 "$_src/notes/ui/notes.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-notes.svg"
+    install -Dm644 "$_src/notes/ui/stickies.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-stickies.svg"
+}
+
+package_fable-login() {
+    pkgdesc='Login page of Fable OS (greetd). Installing it changes nothing until greetd is switched on'
+    arch=(any)
+    license=(GPL-3.0-only)
+    depends=("fable-session=$pkgver" greetd)
+    install -Dm755 "$_src/session/fable-login" "$pkgdir/usr/lib/fable-os/fable-login"
+    install -Dm644 "$_src/session/greetd.toml" "$pkgdir/usr/share/fable-os/greetd.toml"
+    install -Dm644 "$_src/session/greetd.conf" "$pkgdir/usr/lib/systemd/system/greetd.service.d/fable.conf"
+    install -Dm644 "$_src/session/fable-login.tmpfiles" "$pkgdir/usr/lib/tmpfiles.d/fable-login.conf"
 }
 
 package_fable-boot() {

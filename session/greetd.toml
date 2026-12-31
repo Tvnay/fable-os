@@ -1,0 +1,7 @@
+# Fable OS login page. Read instead of /etc/greetd/config.toml.
+[terminal]
+vt = 1
+
+[default_session]
+command = "/usr/lib/fable-os/fable-login"
+user = "greeter"

@@ -1,5 +1,6 @@
 //! The lock screen of Fable OS. `fable-lock` locks, and returns as soon as nothing can be seen any more.
 //! The window manager keeps the session locked until this program says otherwise, even when it crashes; then it comes back.
+//! `fable-lock login` is the login page: the same screen, but greetd checks the password and then starts the desktop.
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../draw.rs"]
 mod draw;
@@ -86,7 +87,8 @@ fn main() {
                 std::thread::sleep(Duration::from_millis(500));
             }
         }
-        Some("screen") => screen(),
+        Some("screen") => screen(false),
+        Some("login") => screen(true),
         Some(_) => {
             eprintln!("usage: fable-lock");
             exit(2)
@@ -222,13 +224,106 @@ mod pam {
     }
 }
 
+/// Talks to greetd, which runs as the system and starts the desktop. Only the login page does this.
+mod greetd {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::{io, os::unix::net::UnixStream};
+
+    const SESSION: &str = "/usr/bin/fable-session";
+
+    fn ask(s: &mut (impl io::Read + io::Write), mut text: Vec<u8>) -> io::Result<Value> {
+        let sent = s.write_all(&(text.len() as u32).to_ne_bytes()).and_then(|_| s.write_all(&text));
+        // It may hold the password.
+        text.iter_mut().for_each(|b| unsafe { std::ptr::write_volatile(b, 0) });
+        sent?;
+        let mut n = [0; 4];
+        s.read_exact(&mut n)?;
+        let mut answer = vec![0; (u32::from_ne_bytes(n) as usize).min(1 << 20)];
+        s.read_exact(&mut answer)?;
+        Ok(serde_json::from_slice(&answer)?)
+    }
+    /// The answer to a question, with the password written straight into bytes that `ask` wipes.
+    fn reply(secret: &Secret) -> Vec<u8> {
+        let mut b = Vec::with_capacity(secret.0.len() * 6 + 80);
+        b.extend_from_slice(br#"{"type":"post_auth_message_response","response":""#);
+        for c in &secret.0 {
+            if matches!(c, b'"' | b'\\') {
+                b.push(b'\\');
+            }
+            b.push(*c);
+        }
+        b.extend_from_slice(b"\"}");
+        b
+    }
+    pub fn talk(s: &mut (impl io::Read + io::Write), user: &str, secret: Secret) -> io::Result<(bool, String)> {
+        let text = |v: Value| v.to_string().into_bytes();
+        let (mut a, mut said) = (ask(s, text(json!({"type": "create_session", "username": user})))?, String::new());
+        // A password check asks a handful of things at most.
+        for _ in 0..20 {
+            let word = |k: &str| a[k].as_str().unwrap_or("").trim().to_owned();
+            a = match (word("type").as_str(), word("auth_message_type").as_str()) {
+                ("success", _) => {
+                    let a = ask(s, text(json!({"type": "start_session", "cmd": [SESSION], "env": []})))?;
+                    return Ok(if a["type"] == "success" { (true, String::new()) } else { (false, format!("The desktop did not start. {}", a["description"].as_str().unwrap_or(""))) });
+                }
+                ("auth_message", "secret") if !secret.0.is_empty() => ask(s, reply(&secret))?,
+                ("auth_message", "info" | "error") => {
+                    said = format!("{said} {}", word("auth_message")).trim().to_owned();
+                    ask(s, text(json!({"type": "post_auth_message_response"})))?
+                }
+                (kind, _) => {
+                    if kind == "error" && word("error_type") != "auth_error" {
+                        said = word("description");
+                    } else if kind == "auth_message" {
+                        said = if secret.0.is_empty() { "Enter your password.".into() } else { "This account needs more than a password.".into() };
+                    }
+                    break;
+                }
+            };
+        }
+        ask(s, text(json!({"type": "cancel_session"})))?;
+        Ok((false, said))
+    }
+    pub fn check(user: &CStr, secret: Secret) -> (bool, String) {
+        let at = std::env::var_os("GREETD_SOCK").unwrap_or_default();
+        UnixStream::connect(at).and_then(|mut s| talk(&mut s, &user.to_string_lossy(), secret)).unwrap_or_else(|e| (false, format!("The login service does not answer: {e}")))
+    }
+}
+
+/// Who can log in: people, not services.
+fn people() -> Vec<(CString, String)> {
+    let mut all = vec![];
+    unsafe {
+        libc::setpwent();
+        loop {
+            let p = libc::getpwent();
+            if p.is_null() {
+                break;
+            }
+            let shell = CStr::from_ptr((*p).pw_shell).to_string_lossy();
+            if (1000..60000).contains(&(*p).pw_uid) && !shell.ends_with("/nologin") && !shell.ends_with("/false") {
+                all.push(names(p));
+            }
+        }
+        libc::endpwent();
+    }
+    all
+}
+/// Who logged in last, in the login page's own folder.
+fn last() -> std::path::PathBuf {
+    theme::home().join("last-user")
+}
+
 /// Login name, and the name to show.
 fn user() -> (CString, String) {
     unsafe {
         let p = libc::getpwuid(libc::getuid());
-        if p.is_null() {
-            return Default::default();
-        }
+        if p.is_null() { Default::default() } else { names(p) }
+    }
+}
+unsafe fn names(p: *const libc::passwd) -> (CString, String) {
+    unsafe {
         let login = CStr::from_ptr((*p).pw_name).to_owned();
         let full = if (*p).pw_gecos.is_null() { String::new() } else { CStr::from_ptr((*p).pw_gecos).to_string_lossy().split(',').next().unwrap_or("").trim().to_owned() };
         let shown = if full.is_empty() { login.to_string_lossy().into_owned() } else { full };
@@ -261,8 +356,10 @@ struct Lock {
     pointer: Option<wl_pointer::WlPointer>,
     paint: Painter,
     to: Sender<(bool, String)>,
-    login: CString,
-    name: String,
+    /// The login page and not the lock screen.
+    greet: bool,
+    people: Vec<(CString, String)>,
+    who: usize,
     secret: Secret,
     checking: bool,
     caps: bool,
@@ -273,7 +370,7 @@ struct Lock {
     exit: bool,
 }
 
-fn screen() {
+fn screen(greet: bool) {
     unsafe {
         libc::setlocale(libc::LC_ALL, c"".as_ptr());
         // Other programs of the same user cannot read the password from memory, and a crash does not write it to disk.
@@ -300,7 +397,12 @@ fn screen() {
     let secret = Secret::new();
     // Keeps the password out of the swap file.
     unsafe { libc::mlock(secret.0.as_ptr().cast(), secret.0.capacity()) };
-    let (login, name) = user();
+    let people = if greet { people() } else { vec![user()] };
+    if people.is_empty() {
+        eprintln!("fable-lock: nobody can log in here");
+        exit(1)
+    }
+    let who = std::fs::read(last()).ok().filter(|_| greet).and_then(|l| people.iter().position(|p| p.0.as_bytes() == l)).unwrap_or(0);
     let mut l = Lock {
         registry: RegistryState::new(&globals),
         seats: SeatState::new(&globals, &qh),
@@ -317,8 +419,9 @@ fn screen() {
         pointer: None,
         paint: Painter::new(),
         to,
-        login,
-        name,
+        greet,
+        people,
+        who,
         secret,
         checking: false,
         caps: false,
@@ -351,6 +454,15 @@ impl Plan {
         let u = (h / 768.).clamp(0.7, 2.);
         let mid = |y: f32, a: f32, b: f32| Rect((w - a * u) / 2., y, a * u, b * u);
         Plan { u, time: mid(76. * u, 420., 150.), face: mid(h - 236. * u, 76., 76.), field: mid(h - 116. * u, 236., 38.) }
+    }
+    /// Shut Down and Restart, in the top left corner.
+    fn power(&self) -> [Rect; 2] {
+        [18., 98.].map(|x| Rect(x * self.u, 14. * self.u, 72. * self.u, 48. * self.u))
+    }
+    /// The arrows beside the picture.
+    fn side(&self, way: f32) -> Rect {
+        let d = 40. * self.u;
+        Rect(self.face.0 + self.face.2 / 2. + way * 74. * self.u - d / 2., self.face.1 + self.face.3 / 2. - 15. * self.u, d, d)
     }
 }
 
@@ -438,6 +550,8 @@ impl Lock {
         match e.keysym {
             Keysym::Return | Keysym::KP_Enter => return self.enter(),
             Keysym::Escape => self.secret.wipe(),
+            Keysym::Tab | Keysym::Right | Keysym::Down => return self.next(1),
+            Keysym::ISO_Left_Tab | Keysym::Left | Keysym::Up => return self.next(self.people.len() - 1),
             Keysym::BackSpace => self.secret.pop(),
             _ => match e.utf8.as_deref() {
                 Some(s) if !s.is_empty() && !s.chars().any(char::is_control) => self.secret.push(s),
@@ -448,21 +562,54 @@ impl Lock {
         self.dirty = true;
     }
 
+    /// Somebody else logs in.
+    fn next(&mut self, by: usize) {
+        if self.people.len() > 1 && !self.checking {
+            self.who = (self.who + by) % self.people.len();
+            self.secret.wipe();
+            self.said.clear();
+            self.screens.iter_mut().for_each(|s| s.still.clear());
+            self.dirty = true;
+        }
+    }
+
+    fn click(&mut self, surface: &WlSurface, (x, y): (f64, f64)) {
+        let Some(s) = self.screens.iter().find(|s| s.surface.wl_surface() == surface).filter(|_| self.greet) else { return };
+        let (w, h) = (s.size.0 as f32, s.size.1 as f32);
+        let plan = Plan::new(w, h);
+        let hit = |r: Rect| (r.0..r.0 + r.2).contains(&(x as f32)) && (r.1..r.1 + r.3).contains(&(y as f32));
+        let [off, again] = plan.power();
+        if hit(off) || hit(again) {
+            self.said = hw::out(if hit(off) { "systemctl poweroff" } else { "systemctl reboot" });
+            self.dirty = true;
+        } else if hit(plan.side(-1.)) {
+            self.next(self.people.len() - 1);
+        } else if hit(plan.side(1.)) || hit(plan.face) {
+            self.next(1);
+        }
+    }
+
     fn enter(&mut self) {
         // Three wrong passwords block the account for a while, so an empty one only counts where the account has none.
-        if self.secret.0.is_empty() && !hw::out("passwd -S").split_whitespace().nth(1).is_some_and(|s| s == "NP") {
+        if self.secret.0.is_empty() && !self.greet && !hw::out("passwd -S").split_whitespace().nth(1).is_some_and(|s| s == "NP") {
             return;
         }
         let secret = std::mem::replace(&mut self.secret, Secret::new());
         unsafe { libc::mlock(self.secret.0.as_ptr().cast(), self.secret.0.capacity()) };
-        let (login, to) = (self.login.clone(), self.to.clone());
-        std::thread::spawn(move || to.send(pam::check(&login, secret)));
+        let (login, to) = (self.people[self.who].0.clone(), self.to.clone());
+        let check = if self.greet { greetd::check } else { pam::check };
+        std::thread::spawn(move || to.send(check(&login, secret)));
         (self.checking, self.dirty) = (true, true);
         self.said.clear();
     }
 
     fn answer(&mut self, (fine, said): (bool, String)) {
         (self.checking, self.dirty) = (false, true);
+        if fine && self.greet {
+            let _ = std::fs::write(last(), self.people[self.who].0.as_bytes());
+            // greetd waits for this program to end, and the window manager ends with it.
+            exit(0)
+        }
         if fine {
             self.lock.unlock();
             // The window manager has to hear it before this program ends.
@@ -493,8 +640,9 @@ impl Lock {
 
         let mut s = Scene::<()>::default();
         let Rect(x, y, d, _) = plan.face;
-        let account = std::path::PathBuf::from("/var/lib/AccountsService/icons").join(self.login.to_string_lossy().as_ref());
-        let face = [theme::home().join(".face"), theme::home().join(".face.icon"), account].into_iter().find(|p| p.is_file());
+        let (login, name) = &self.people[self.who];
+        let account = std::path::PathBuf::from("/var/lib/AccountsService/icons").join(login.to_string_lossy().as_ref());
+        let face = [theme::home().join(".face"), theme::home().join(".face.icon"), account].into_iter().skip(if self.greet { 2 } else { 0 }).find(|p| p.is_file());
         let words = Rect(plan.field.0, y + d, plan.field.2, 40. * plan.u);
         let (color, edge) = ink(&px, pw as usize, k, words);
         if let Some(p) = face {
@@ -505,8 +653,24 @@ impl Lock {
             s.glyph("person", x + d * 0.22, y + d * 0.2, d * 0.56, color, 0.95);
         }
         s.halo = Some((edge, 0.3));
-        let name = self.paint.fit(&self.name, 18. * plan.u, 700, fw * 0.6);
+        let name = self.paint.fit(name, 18. * plan.u, 700, fw * 0.6);
         s.text(At::Middle, fw / 2., y + d + 27. * plan.u, 18. * plan.u, 700, color, 1., &name);
+        if self.greet {
+            let mark = |s: &mut Scene<()>, r: Rect, name: &str, text: &str| {
+                let (color, edge) = ink(&px, pw as usize, k, r);
+                s.halo = Some((edge, 0.3));
+                let size = 20. * plan.u;
+                s.glyph(name, r.0 + (r.2 - size) / 2., r.1 + 5. * plan.u, size, color, 1.);
+                s.text(At::Middle, r.0 + r.2 / 2., r.1 + 41. * plan.u, 12. * plan.u, 600, color, 1., text);
+            };
+            let [off, again] = plan.power();
+            mark(&mut s, off, "power", "Shut Down");
+            mark(&mut s, again, "restart", "Restart");
+            if self.people.len() > 1 {
+                mark(&mut s, plan.side(-1.), "left", "");
+                mark(&mut s, plan.side(1.), "right", "");
+            }
+        }
         let mut top = vec![0; px.len()];
         self.paint.paint(&s, &mut top, pw, ph, k);
         over(&mut px, &top);
@@ -609,9 +773,11 @@ impl KeyboardHandler for Lock {
 impl PointerHandler for Lock {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, p: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         for e in events {
-            // There is nothing to click, so the arrow stays out of sight.
-            if let PointerEventKind::Enter { serial } = e.kind {
-                p.set_cursor(serial, None, 0, 0);
+            match e.kind {
+                // On the lock screen there is nothing to click, so the arrow stays out of sight.
+                PointerEventKind::Enter { serial } if !self.greet => p.set_cursor(serial, None, 0, 0),
+                PointerEventKind::Press { button: 0x110, .. } => self.click(&e.surface, e.position),
+                _ => {}
             }
         }
     }
@@ -719,6 +885,39 @@ mod tests {
         println!("{said:?}");
         assert!(!ask(&var("FABLE_PASSWORD")).0);
         assert!(said[3].1.contains("account is locked"));
+    }
+    #[test]
+    fn talks_to_greetd() {
+        use std::{io::Read, os::unix::net::UnixStream};
+        // What greetd says in turn, what it should hear, and how that ends.
+        let run = |says: &[&str], password: &str| {
+            let (mut here, mut there) = UnixStream::pair().unwrap();
+            let says: Vec<String> = says.iter().map(|s| s.to_string()).collect();
+            let greetd = std::thread::spawn(move || {
+                says.iter().map(|s| {
+                    let mut n = [0; 4];
+                    there.read_exact(&mut n).unwrap();
+                    let mut b = vec![0; u32::from_ne_bytes(n) as usize];
+                    there.read_exact(&mut b).unwrap();
+                    there.write_all(&(s.len() as u32).to_ne_bytes()).unwrap();
+                    there.write_all(s.as_bytes()).unwrap();
+                    serde_json::from_slice::<serde_json::Value>(&b).unwrap()
+                }).collect::<Vec<_>>()
+            });
+            let mut s = Secret::new();
+            s.push(password);
+            let end = greetd::talk(&mut here, "asha", s).unwrap();
+            (end, greetd.join().unwrap())
+        };
+        let (ok, ask) = (r#"{"type":"success"}"#, r#"{"type":"auth_message","auth_message_type":"secret","auth_message":"Password:"}"#);
+        let (end, heard) = run(&[ok.replace("success", "auth_message").replace('}', r#","auth_message_type":"info","auth_message":"Hi"}"#).as_str(), ask, ok, ok], r#"a"\é"#);
+        assert!(end.0);
+        assert_eq!((heard[0]["username"].as_str(), heard[2]["response"].as_str(), heard[3]["type"].as_str()), (Some("asha"), Some(r#"a"\é"#), Some("start_session")));
+        let (end, heard) = run(&[ask, r#"{"type":"error","error_type":"auth_error","description":"AUTH_ERR"}"#, ok], "no");
+        assert_eq!((end, heard[2]["type"].as_str()), ((false, String::new()), Some("cancel_session")));
+        // Nothing typed is no wrong password.
+        let (end, heard) = run(&[ask, ok], "");
+        assert_eq!((end.0, heard[1]["type"].as_str()), (false, Some("cancel_session")));
     }
     #[test]
     fn glass_stays_in_the_picture() {

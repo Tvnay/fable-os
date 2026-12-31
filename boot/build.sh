@@ -5,13 +5,10 @@ cd "$(dirname "$0")"
 svg() { rsvg-convert -w "$2" -h "$3" -o "$4"; }
 box() { echo "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 $1 $2'><rect width='$1' height='$2' rx='$3' fill='$4' fill-opacity='$5'/></svg>"; }
 svg - 1920 1080 grub/background.png < src/background.svg
-cp grub/background.png plymouth/
 svg - 512 512 plymouth/logo.png < src/logo.svg
 svg - 128 128 grub/logo.png < src/logo.svg
 svg - 512 512 plymouth/glow.png < src/glow.svg
 sed 's/#ffd27a/#ffffff/; s/\.42/1/; s/\.13/.45/' src/glow.svg | svg - 32 32 plymouth/spark.png
-box 440 8 4 white .16 | svg - 440 8 plymouth/track.png
-box 440 8 4 '#ffd98a' 1 | svg - 440 8 plymouth/bar.png
 box 640 96 24 white .12 | svg - 640 96 plymouth/entry.png
 box 16 16 8 white 1 | svg - 16 16 plymouth/bullet.png
 # GRUB stretches the middle parts of nine tiles.

@@ -39,10 +39,21 @@ index 7804ddf..bee9083 100644
   "semver",
   "system-deps",
 diff --git a/Cargo.toml b/Cargo.toml
-index 84d7a83..32d50e6 100644
+index 84d7a83..e41e4f4 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -30,7 +30,7 @@ cosmic-settings-daemon-config = { git = "https://github.com/pop-os/cosmic-settin
+@@ -9,6 +9,10 @@ rust-version = "1.95"
+ [workspace]
+ members = ["cosmic-comp-config", "cosmic-comp-ipc"]
+ 
++[[bin]]
++name = "fable-win"
++path = "src/main.rs"
++
+ [dependencies]
+ anyhow = { version = "1.0.102", features = ["backtrace"] }
+ bitflags = "2.11.0"
+@@ -30,7 +34,7 @@ cosmic-settings-daemon-config = { git = "https://github.com/pop-os/cosmic-settin
      "greeter",
  ] }
  cosmic-text = { version = "0.19", features = ["shape-run-cache"] }
@@ -64,6 +75,34 @@ index f01a4bb..be4454d 100644
  serde = { version = "1", features = ["derive"] }
  ron = { version = "0.12", optional = true }
  tracing = { version = "0.1.44", features = [
+diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
+index 9ad6158..851f0a6 100644
+--- a/src/backend/render/mod.rs
++++ b/src/backend/render/mod.rs
+@@ -91,6 +91,7 @@ pub mod animations;
+ pub mod cursor;
+ pub mod element;
+ pub mod shadow;
++pub mod warp;
+ pub mod wayland;
+ use self::element::{AsGlowRenderer, CosmicElement};
+ 
+@@ -446,6 +447,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         ],
+     )?;
+     let blur_shaders = BlurShaders::compile(renderer)?;
++    let warp_shader = warp::WarpShader::compile(renderer)?;
+ 
+     let egl_context = renderer.egl_context();
+     egl_context
+@@ -464,6 +466,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         .user_data()
+         .insert_if_missing(|| ShadowShader(shadow_shader));
+     egl_context.user_data().insert_if_missing(|| blur_shaders);
++    egl_context.user_data().insert_if_missing(|| warp_shader);
+ 
+     Ok(())
+ }
 diff --git a/src/backend/render/shaders/lens.frag b/src/backend/render/shaders/lens.frag
 new file mode 100644
 index 0000000..96584da
@@ -117,8 +156,512 @@ index 0000000..96584da
 +    vec2 side = p.y < 0.0 ? corner_radius.xy : corner_radius.wz;
 +    gl_FragColor = glass(p, geo_size * 0.5, p.x < 0.0 ? side.x : side.y, rim, shade) * alpha;
 +}
+diff --git a/src/backend/render/shaders/warp.frag b/src/backend/render/shaders/warp.frag
+new file mode 100644
+index 0000000..98a7562
+--- /dev/null
++++ b/src/backend/render/shaders/warp.frag
+@@ -0,0 +1,62 @@
++#version 100
++// Fable OS window effects: redraws the picture of a window bent (jelly) or poured into the dock (genie).
++
++//_DEFINES_
++
++precision highp float;
++uniform sampler2D tex;
++uniform float alpha;
++varying vec2 v_coords;
++
++uniform vec2 region;  // size of the picture
++uniform vec4 win;     // where the window is in it: x, y, width, height
++uniform vec4 corner_radius;  // top left, top right, bottom right, bottom left
++uniform mat3 bend_x;  // how far a 3 by 3 grid of points is pulled
++uniform mat3 bend_y;
++uniform vec4 icon;
++uniform float genie;  // 0 jelly, above it how far the window is in its icon
++uniform float shadow;
++uniform vec4 seen;  // the part of the picture that is on the screen: left, top, right, bottom
++
++vec3 weights(float t) {
++    float s = 1.0 - t;
++    return vec3(s * s, 2.0 * s * t, t * t);
++}
++
++vec2 jelly(vec2 p) {
++    vec2 q = p;
++    for (int i = 0; i < 5; i++) {
++        vec2 uv = clamp((q - win.xy) / win.zw, -0.15, 1.15);
++        vec3 u = weights(uv.x), v = weights(uv.y);
++        q = p - vec2(dot(u, bend_x * v), dot(u, bend_y * v));
++    }
++    return q;
++}
++
++vec2 pour(vec2 p) {
++    float end = icon.y + icon.w * 0.5;
++    float narrow = smoothstep(0.0, 0.45, genie);
++    float top = mix(win.y, end, smoothstep(0.3, 1.0, genie));
++    float bottom = mix(win.y + win.w, end, smoothstep(0.0, 0.5, genie));
++    float s = smoothstep(win.y, end, p.y) * narrow;
++    float left = mix(win.x, icon.x, s);
++    float right = mix(win.x + win.z, icon.x + icon.z, s);
++    return win.xy + win.zw * vec2((p.x - left) / (right - left), (p.y - top) / max(bottom - top, 1.0));
++}
++
++float outside(vec2 q) {
++    vec2 c = q - win.xy - win.zw * 0.5;
++    vec2 side = c.y < 0.0 ? corner_radius.xy : corner_radius.wz;
++    float r = c.x < 0.0 ? side.x : side.y;
++    vec2 d = abs(c) - win.zw * 0.5 + r;
++    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
++}
++
++void main() {
++    vec2 p = v_coords * region;
++    vec2 q = genie > 0.0 ? pour(p) : jelly(p);
++    float inside = 1.0 - smoothstep(-0.8, 0.4, outside(q));
++    float dark = shadow / (1.0 + exp((outside(q - vec2(0.0, 5.0)) - 5.0) / 7.5));
++    vec4 c = texture2D(tex, clamp(q / region, seen.xy, seen.zw));
++    gl_FragColor = vec4(c.rgb * inside, c.a * inside + dark * (1.0 - inside)) * alpha;
++}
+diff --git a/src/backend/render/warp.rs b/src/backend/render/warp.rs
+new file mode 100644
+index 0000000..6cc5d32
+--- /dev/null
++++ b/src/backend/render/warp.rs
+@@ -0,0 +1,430 @@
++//! Fable OS window effects. A copy of the screen is taken before and after a window is drawn; then the first
++//! goes back and the window is drawn from the second one, bent. This way it works for every app and its glass.
++use std::{
++    borrow::BorrowMut,
++    fs,
++    path::PathBuf,
++    sync::{
++        Arc, Mutex,
++        atomic::{AtomicU32, Ordering},
++    },
++    time::{Duration, Instant},
++};
++
++use smithay::{
++    backend::{
++        allocator::Fourcc,
++        renderer::{
++            ContextId, Frame, FrameContext, Offscreen, Renderer, Texture,
++            element::{Element, Id, RenderElement},
++            gles::{
++                GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
++                UniformName, UniformType, UniformValue,
++            },
++            utils::CommitCounter,
++        },
++    },
++    utils::{
++        Buffer, Logical, Physical, Point, Rectangle, Scale, Transform, user_data::UserDataMap,
++    },
++};
++
++use super::{element::AsGlowRenderer, wayland::blur_effect::blit_from_active_fb};
++use crate::{shell::element::window::SSD_HEIGHT, utils::geometry::Local};
++
++pub struct WarpShader(GlesTexProgram);
++
++impl WarpShader {
++    pub fn compile(renderer: &mut GlesRenderer) -> Result<Self, GlesError> {
++        let uniforms = [
++            ("region", UniformType::_2f),
++            ("win", UniformType::_4f),
++            ("corner_radius", UniformType::_4f),
++            ("bend_x", UniformType::Matrix3x3),
++            ("bend_y", UniformType::Matrix3x3),
++            ("icon", UniformType::_4f),
++            ("genie", UniformType::_1f),
++            ("shadow", UniformType::_1f),
++            ("seen", UniformType::_4f),
++        ]
++        .map(|(name, kind)| UniformName::new(name, kind));
++        renderer
++            .compile_custom_texture_shader(include_str!("shaders/warp.frag"), &uniforms)
++            .map(Self)
++    }
++}
++
++static SPEED: AtomicU32 = AtomicU32::new(100);
++
++fn settings() -> PathBuf {
++    std::env::var_os("XDG_CONFIG_HOME")
++        .map(PathBuf::from)
++        .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
++        .unwrap_or_default()
++        .join("fable-os")
++}
++
++/// Where the place of a sticky note is kept. Its id comes from the app, so only plain digits become a file name.
++fn place(app_id: &str) -> Option<PathBuf> {
++    let id = app_id.strip_prefix("fable-stickies.")?;
++    let plain = !id.is_empty() && id.len() < 32 && id.bytes().all(|b| b.is_ascii_digit());
++    plain.then(|| settings().join("sticky-places").join(id))
++}
++
++// shortcut: the monitor is not remembered, add its name to the file once Fable supports several
++pub fn keep_place(app_id: &str, at: Rectangle<i32, Local>) {
++    let Some(file) = place(app_id) else { return };
++    // The size without the title bar, because the note reads it too and asks for it when it opens.
++    let height = at.size.h - SSD_HEIGHT;
++    let text = format!("{} {} {} {height}\n", at.loc.x, at.loc.y, at.size.w);
++    let _ = file.parent().map(fs::create_dir_all);
++    if let Err(err) = fs::write(&file, text) {
++        tracing::warn!(?err, "Could not keep the place of a sticky note");
++    }
++}
++
++pub fn kept_place(app_id: &str) -> Option<Rectangle<i32, Local>> {
++    let text = fs::read_to_string(place(app_id)?).ok()?;
++    let mut n = text.split_whitespace().map_while(|n| n.parse::<i32>().ok());
++    let (x, y, w, h) = (n.next()?, n.next()?, n.next()?, n.next()?);
++    (w > 0 && h > 0).then(|| Rectangle::new((x, y).into(), (w, h.saturating_add(SSD_HEIGHT)).into()))
++}
++
++/// One of the user's choices from Fable Settings, read when an animation starts.
++pub fn chosen(name: &str) -> String {
++    let dir = settings();
++    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
++    let percent = match read("animation-speed").trim() {
++        "slow" => 170,
++        "fast" => 60,
++        _ => 100,
++    };
++    SPEED.store(percent, Ordering::Relaxed);
++    read(name).trim().to_owned()
++}
++
++pub fn paced(time: Duration) -> Duration {
++    time * SPEED.load(Ordering::Relaxed) / 100
++}
++
++type Picture = Mutex<Option<(ContextId<GlesTexture>, GlesTexture)>>;
++
++/// How a window is bent at the moment.
++#[derive(Debug)]
++pub struct Jelly {
++    ids: [Id; 2],
++    commit: CommitCounter,
++    pictures: Arc<[Picture; 2]>,
++    held: Option<(Point<f64, Logical>, [f32; 2])>,
++    stepped: Instant,
++    pull: [[f32; 2]; 9],
++    speed: [[f32; 2]; 9],
++}
++
++impl Default for Jelly {
++    fn default() -> Self {
++        Self {
++            ids: [Id::new(), Id::new()],
++            commit: CommitCounter::default(),
++            pictures: Default::default(),
++            held: None,
++            stepped: Instant::now(),
++            pull: Default::default(),
++            speed: Default::default(),
++        }
++    }
++}
++
++impl Jelly {
++    /// Somebody took the window at this place, both parts from 0 to 1.
++    pub fn hold(&mut self, at: Point<f64, Logical>, place: [f32; 2]) {
++        self.held = (chosen("jelly") != "off").then_some((at, place.map(|p| p.clamp(0., 1.))));
++        self.stepped = Instant::now();
++    }
++
++    pub fn let_go(&mut self) {
++        self.held = None;
++    }
++
++    pub fn moving(&self) -> bool {
++        self.pull.iter().any(|p| p[0].abs() + p[1].abs() > 0.4)
++            || self.speed.iter().any(|s| s[0].abs() + s[1].abs() > 6.)
++    }
++
++    /// The window is at `at` now. The further a part is from the hand, the later it follows.
++    pub fn drag(&mut self, at: Point<f64, Logical>) {
++        let Some((last, place)) = self.held.as_mut() else {
++            return;
++        };
++        let by = [(at.x - last.x) as f32, (at.y - last.y) as f32];
++        *last = at;
++        if by[0].abs() + by[1].abs() > 600. {
++            return;
++        }
++        for (i, pull) in self.pull.iter_mut().enumerate() {
++            let far = [(i % 3) as f32 / 2. - place[0], (i / 3) as f32 / 2. - place[1]];
++            let lag = (far[0].hypot(far[1]) * 1.1).min(1.);
++            for (p, by) in pull.iter_mut().zip(by) {
++                *p = (*p - by * lag).clamp(-110., 110.);
++            }
++        }
++    }
++
++    fn step(&mut self) {
++        let time = self.stepped.elapsed().as_secs_f32().min(0.1);
++        self.stepped = Instant::now();
++        let steps = (time * 240.).ceil().max(1.);
++        let dt = time / steps;
++        for _ in 0..steps as usize {
++            for (pull, speed) in self.pull.iter_mut().zip(self.speed.iter_mut()) {
++                for (p, s) in pull.iter_mut().zip(speed.iter_mut()) {
++                    *s -= (290. * *p + 9.5 * *s) * dt;
++                    *p += *s * dt;
++                }
++            }
++        }
++        if !self.moving() {
++            (self.pull, self.speed) = Default::default();
++        }
++    }
++
++    /// The two elements that go above and below the window, or none while it is at rest.
++    pub fn elements(
++        &mut self,
++        window: Rectangle<i32, Logical>,
++        radii: [u8; 4],
++        scale: f64,
++    ) -> Option<[WarpElement; 2]> {
++        if !self.moving() {
++            return None;
++        }
++        self.step();
++        let room = 130;
++        let region = Rectangle::new(
++            window.loc - Point::from((room, room)),
++            window.size + (room * 2, room * 2).into(),
++        );
++        Some(self.warp(region, window, radii, scale, Rectangle::default(), 0.))
++    }
++
++    /// `amount` runs from 0, a normal window, to 1, inside its icon in the dock.
++    pub fn genie(
++        &mut self,
++        window: Rectangle<i32, Logical>,
++        radii: [u8; 4],
++        scale: f64,
++        icon: Rectangle<i32, Logical>,
++        amount: f32,
++    ) -> [WarpElement; 2] {
++        let room = 40;
++        let region = Rectangle::new(
++            window.loc - Point::from((room, room)),
++            window.size + (room * 2, room * 2).into(),
++        )
++        .merge(icon);
++        self.warp(region, window, radii, scale, icon, amount.clamp(0.001, 1.))
++    }
++
++    fn warp(
++        &mut self,
++        region: Rectangle<i32, Logical>,
++        window: Rectangle<i32, Logical>,
++        radii: [u8; 4],
++        scale: f64,
++        icon: Rectangle<i32, Logical>,
++        genie: f32,
++    ) -> [WarpElement; 2] {
++        self.commit.increment();
++        let place = |r: Rectangle<i32, Logical>| {
++            [
++                (r.loc.x - region.loc.x) as f32,
++                (r.loc.y - region.loc.y) as f32,
++                r.size.w as f32,
++                r.size.h as f32,
++            ]
++        };
++        let bend = |axis: usize| UniformValue::Matrix3x3 {
++            matrices: vec![self.pull.map(|p| p[axis])],
++            transpose: false,
++        };
++        let uniforms = vec![
++            Uniform::new("region", (region.size.w as f32, region.size.h as f32)),
++            Uniform::new("win", place(window)),
++            Uniform::new("corner_radius", radii.map(|r| r as f32)),
++            Uniform::new("bend_x", bend(0)),
++            Uniform::new("bend_y", bend(1)),
++            Uniform::new("icon", place(icon)),
++            Uniform::new("genie", genie),
++            Uniform::new("shadow", 0.45 * (1. - genie)),
++        ];
++        [0, 1].map(|below| WarpElement {
++            id: self.ids[below].clone(),
++            commit: self.commit,
++            pictures: self.pictures.clone(),
++            below,
++            region,
++            scale,
++            uniforms: if below == 0 { uniforms.clone() } else { vec![] },
++        })
++    }
++}
++
++pub struct WarpElement {
++    id: Id,
++    commit: CommitCounter,
++    pictures: Arc<[Picture; 2]>,
++    /// 0 is above the window and draws, 1 is below it and only remembers what is there.
++    below: usize,
++    region: Rectangle<i32, Logical>,
++    scale: f64,
++    uniforms: Vec<Uniform<'static>>,
++}
++
++impl Element for WarpElement {
++    fn id(&self) -> &Id {
++        &self.id
++    }
++    fn current_commit(&self) -> CommitCounter {
++        self.commit
++    }
++    fn src(&self) -> Rectangle<f64, Buffer> {
++        let size = self.geometry(self.scale.into()).size;
++        Rectangle::from_size((size.w as f64, size.h as f64).into())
++    }
++    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
++        self.region.to_physical_precise_round(scale)
++    }
++    fn is_framebuffer_effect(&self) -> bool {
++        true
++    }
++}
++
++impl<R: Renderer + AsGlowRenderer> RenderElement<R> for WarpElement
++where
++    R::TextureId: Send + 'static,
++{
++    fn capture_framebuffer(
++        &self,
++        frame: &mut R::Frame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        _cache: &UserDataMap,
++    ) -> Result<(), R::Error> {
++        let transform = frame.transformation();
++        let frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(R::glow_frame_mut(frame));
++        let context = frame.context_id();
++        // `src` is only the part on the screen when a window hangs over the edge.
++        let size = Element::src(self).size.to_i32_round();
++        let mut picture = self.pictures[self.below].lock().unwrap();
++        if !picture.as_ref().is_some_and(|(c, t)| *c == context && t.size() == size) {
++            let texture = frame
++                .renderer()
++                .as_mut()
++                .create_buffer(Fourcc::Abgr8888, size)
++                .map_err(R::from_gles_error)?;
++            *picture = Some((context, texture));
++        }
++        let (_, texture) = picture.as_mut().unwrap();
++        let sync =
++            blit_from_active_fb(frame, src, dst, transform, texture).map_err(R::from_gles_error)?;
++        frame.wait(&sync).map_err(R::from_gles_error)
++    }
++
++    fn draw(
++        &self,
++        frame: &mut R::Frame<'_, '_>,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        _opaque_regions: &[Rectangle<i32, Physical>],
++        _cache: Option<&UserDataMap>,
++    ) -> Result<(), R::Error> {
++        if self.below == 1 {
++            return Ok(());
++        }
++        let frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(R::glow_frame_mut(frame));
++        let context = frame.context_id();
++        let [window, behind] = [0, 1].map(|i| self.pictures[i].lock().unwrap().clone());
++        let (Some((a, window)), Some((b, behind))) = (window, behind) else {
++            return Ok(());
++        };
++        if a != context || b != context || window.size() != behind.size() {
++            return Ok(());
++        }
++        let shader = {
++            let renderer = frame.renderer();
++            renderer
++                .as_ref()
++                .egl_context()
++                .user_data()
++                .get::<WarpShader>()
++                .expect("Custom Shaders not initialized")
++                .0
++                .clone()
++        };
++        let whole = [Rectangle::from_size(dst.size)];
++        // Nothing is known about the part beside the screen, so its edge is repeated there.
++        let screen = Frame::transformation(frame).transform_size(Frame::output_size(frame));
++        let part = |v: i32, of: i32| (v as f32 + 0.5) / of as f32;
++        let all: Rectangle<i32, Physical> = Rectangle::new(
++            dst.loc - Point::from((src.loc.x.round() as i32, src.loc.y.round() as i32)),
++            self.geometry(self.scale.into()).size,
++        );
++        let mut uniforms = self.uniforms.clone();
++        uniforms.push(Uniform::new(
++            "seen",
++            (
++                part((-all.loc.x).max(0), all.size.w),
++                part((-all.loc.y).max(0), all.size.h),
++                part((screen.w - all.loc.x).min(all.size.w) - 1, all.size.w),
++                part((screen.h - all.loc.y).min(all.size.h) - 1, all.size.h),
++            ),
++        ));
++        Frame::render_texture_from_to(
++            frame,
++            &behind,
++            src,
++            dst,
++            damage,
++            &whole,
++            Transform::Normal,
++            1.,
++        )
++        .map_err(R::from_gles_error)?;
++        frame
++            .render_texture_from_to(
++                &window,
++                src,
++                dst,
++                damage,
++                &[],
++                Transform::Normal,
++                1.,
++                Some(&shader),
++                &uniforms,
++            )
++            .map_err(R::from_gles_error)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn jelly_swings_and_comes_to_rest() {
++        let mut j = Jelly::default();
++        j.held = Some(((0., 0.).into(), [0., 0.]));
++        j.drag((40., 0.).into());
++        assert_eq!(j.pull[0], [0., 0.], "the held corner stays under the hand");
++        assert!(j.pull[8][0] < -30. && j.moving());
++        let mut back = false;
++        for _ in 0..200 {
++            j.stepped = Instant::now() - Duration::from_millis(16);
++            j.step();
++            back |= j.pull[8][0] > 1.;
++        }
++        assert!(back, "it swings past its place");
++        assert!(!j.moving() && j.pull[8] == [0., 0.]);
++    }
++}
 diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
-index b8a7935..1e9c89d 100644
+index b8a7935..860951e 100644
 --- a/src/backend/render/wayland/blur_effect.rs
 +++ b/src/backend/render/wayland/blur_effect.rs
 @@ -22,19 +22,25 @@ use smithay::{
@@ -339,6 +882,53 @@ index b8a7935..1e9c89d 100644
              frame.render_texture_from_to(
                  tex,
                  src,
+@@ -480,7 +541,7 @@ where
+     }
+ }
+ 
+-fn blit_from_active_fb(
++pub(in crate::backend::render) fn blit_from_active_fb(
+     frame: &mut GlesFrame<'_, '_>,
+     src: Rectangle<f64, Buffer>,
+     dst: Rectangle<i32, Physical>,
+@@ -503,8 +564,29 @@ fn blit_from_active_fb(
+         )?;
+         subframe.finish()?
+     };
++    std::mem::drop(renderer);
++
++    // Copying from beside the screen shifts the picture on some drivers.
++    let screen = Rectangle::from_size(transform.transform_size(fb_size));
++    let Some(seen) = dst.intersection(screen) else {
++        return Ok(sync);
++    };
++    let (kx, ky) = (
++        src.size.w / dst.size.w as f64,
++        src.size.h / dst.size.h as f64,
++    );
++    let src: Rectangle<f64, Buffer> = Rectangle::new(
++        (
++            src.loc.x + (seen.loc.x - dst.loc.x) as f64 * kx,
++            src.loc.y + (seen.loc.y - dst.loc.y) as f64 * ky,
++        )
++            .into(),
++        (seen.size.w as f64 * kx, seen.size.h as f64 * ky).into(),
++    );
++    let dst = seen;
+ 
+     if transform != Transform::Normal {
++        let mut renderer = frame.renderer();
+         // We need to copy to a temporary texture to do an actual
+         // render pass with `render_texture_from_to` to do the rotation.
+         // dst is in screen space, but we just want to do a 1:1 copy in
+@@ -553,7 +635,6 @@ fn blit_from_active_fb(
+         std::mem::drop(tmp_texture);
+         frame.finish()
+     } else {
+-        std::mem::drop(renderer);
+         frame.wait(&sync)?;
+         frame.blit_to(
+             &mut fb,
 diff --git a/src/backend/render/wayland/mod.rs b/src/backend/render/wayland/mod.rs
 index c2b7d4e..c764971 100644
 --- a/src/backend/render/wayland/mod.rs
@@ -361,6 +951,172 @@ index c2b7d4e..c764971 100644
                  if let Some(push_below) = push_below.as_mut()
                      && passed_main
                  {
+diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
+index c7e799b..c8d8909 100644
+--- a/src/shell/element/mod.rs
++++ b/src/shell/element/mod.rs
+@@ -1,5 +1,8 @@
+ use crate::{
+-    backend::render::element::AsGlowRenderer,
++    backend::render::{
++        element::AsGlowRenderer,
++        warp::{Jelly, WarpElement},
++    },
+     state::State,
+     utils::{
+         iced::{IcedElementInternal, IcedRenderElement},
+@@ -106,6 +109,7 @@ pub struct CosmicMapped {
+     pub last_geometry: Arc<Mutex<Option<Rectangle<i32, Local>>>>,
+     pub moved_since_mapped: Arc<AtomicBool>,
+     pub floating_tiled: Arc<Mutex<Option<TiledCorners>>>,
++    pub jelly: Arc<Mutex<Jelly>>,
+     //sticky
+     pub previous_layer: Arc<Mutex<Option<ManagedLayer>>>,
+ 
+@@ -1079,6 +1083,7 @@ impl From<CosmicWindow> for CosmicMapped {
+             last_geometry: Arc::new(Mutex::new(None)),
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
++            jelly: Default::default(),
+             previous_layer: Arc::new(Mutex::new(None)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+@@ -1096,6 +1101,7 @@ impl From<CosmicStack> for CosmicMapped {
+             last_geometry: Arc::new(Mutex::new(None)),
+             moved_since_mapped: Arc::new(AtomicBool::new(false)),
+             floating_tiled: Arc::new(Mutex::new(None)),
++            jelly: Default::default(),
+             previous_layer: Arc::new(Mutex::new(None)),
+             #[cfg(feature = "debug")]
+             debug: Arc::new(Mutex::new(None)),
+@@ -1134,6 +1140,7 @@ where
+     FocusIndicator(PixelShaderElement),
+     Overlay(PixelShaderElement),
+     StackHoverIndicator(IcedRenderElement<R>),
++    Warp(WarpElement),
+     #[cfg(feature = "debug")]
+     Egui(TextureRenderElement<GlesTexture>),
+ }
+@@ -1157,6 +1164,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.id(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.id(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.id(),
++            CosmicMappedRenderElement::Warp(elem) => elem.id(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.id(),
+         }
+@@ -1176,6 +1184,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.current_commit(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.current_commit(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.current_commit(),
++            CosmicMappedRenderElement::Warp(elem) => elem.current_commit(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.current_commit(),
+         }
+@@ -1195,6 +1204,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.src(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.src(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.src(),
++            CosmicMappedRenderElement::Warp(elem) => elem.src(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.src(),
+         }
+@@ -1214,6 +1224,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.geometry(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.geometry(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.geometry(scale),
++            CosmicMappedRenderElement::Warp(elem) => elem.geometry(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.geometry(scale),
+         }
+@@ -1233,6 +1244,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.location(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.location(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.location(scale),
++            CosmicMappedRenderElement::Warp(elem) => elem.location(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.location(scale),
+         }
+@@ -1252,6 +1264,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.transform(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.transform(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.transform(),
++            CosmicMappedRenderElement::Warp(elem) => elem.transform(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.transform(),
+         }
+@@ -1277,6 +1290,9 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.damage_since(scale, commit)
+             }
++            CosmicMappedRenderElement::Warp(elem) => {
++                elem.damage_since(scale, commit)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.damage_since(scale, commit),
+         }
+@@ -1296,6 +1312,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.opaque_regions(scale),
+             CosmicMappedRenderElement::Overlay(elem) => elem.opaque_regions(scale),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.opaque_regions(scale),
++            CosmicMappedRenderElement::Warp(elem) => elem.opaque_regions(scale),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.opaque_regions(scale),
+         }
+@@ -1315,6 +1332,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.alpha(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.alpha(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.alpha(),
++            CosmicMappedRenderElement::Warp(elem) => elem.alpha(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.alpha(),
+         }
+@@ -1334,6 +1352,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.kind(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.kind(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.kind(),
++            CosmicMappedRenderElement::Warp(elem) => elem.kind(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.kind(),
+         }
+@@ -1353,6 +1372,7 @@ where
+             CosmicMappedRenderElement::FocusIndicator(elem) => elem.is_framebuffer_effect(),
+             CosmicMappedRenderElement::Overlay(elem) => elem.is_framebuffer_effect(),
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.is_framebuffer_effect(),
++            CosmicMappedRenderElement::Warp(elem) => elem.is_framebuffer_effect(),
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => elem.is_framebuffer_effect(),
+         }
+@@ -1431,6 +1451,9 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.draw(frame, src, dst, damage, opaque_regions, cache)
+             }
++            CosmicMappedRenderElement::Warp(elem) => {
++                RenderElement::<R>::draw(elem, frame, src, dst, damage, opaque_regions, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
+@@ -1470,6 +1493,9 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.underlying_storage(renderer)
+             }
++            CosmicMappedRenderElement::Warp(elem) => {
++                RenderElement::<R>::underlying_storage(elem, renderer)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_renderer = renderer.glow_renderer_mut();
+@@ -1543,6 +1569,9 @@ where
+             CosmicMappedRenderElement::StackHoverIndicator(elem) => {
+                 elem.capture_framebuffer(frame, src, dst, cache)
+             }
++            CosmicMappedRenderElement::Warp(elem) => {
++                RenderElement::<R>::capture_framebuffer(elem, frame, src, dst, cache)
++            }
+             #[cfg(feature = "debug")]
+             CosmicMappedRenderElement::Egui(elem) => {
+                 let glow_frame = R::glow_frame_mut(frame);
 diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
 index 7550210..722ec2f 100644
 --- a/src/shell/element/window.rs
@@ -626,11 +1382,332 @@ index 7550210..722ec2f 100644
          }
      }
      #[profiling::function]
+diff --git a/src/shell/grabs/moving.rs b/src/shell/grabs/moving.rs
+index d8b2dde..adbf85a 100644
+--- a/src/shell/grabs/moving.rs
++++ b/src/shell/grabs/moving.rs
+@@ -147,6 +147,24 @@ impl MoveGrabState {
+             push,
+         );
+ 
++        // Only on the screen under the hand: the copies of the screen belong to one screen.
++        let below = (scale == 1.0 && &self.cursor_output == output)
++            .then(|| {
++                let size = self.window.geometry().size;
++                let mut jelly = self.window.jelly.lock().unwrap();
++                jelly.drag(self.location);
++                jelly.elements(
++                    Rectangle::new(render_location, size),
++                    self.window.corner_radius(size, 0),
++                    output_scale.x,
++                )
++            })
++            .flatten()
++            .map(|[above, below]| {
++                push(CosmicMappedRenderElement::Warp(above));
++                below
++            });
++
+         let active_window_hint = crate::theme::active_window_hint(theme);
+         let radius = self
+             .element()
+@@ -226,6 +244,9 @@ impl MoveGrabState {
+         for elem in lower_elements.into_iter() {
+             push(elem);
+         }
++        if let Some(below) = below {
++            push(CosmicMappedRenderElement::Warp(below));
++        }
+ 
+         let non_exclusive_geometry = {
+             let layers = layer_map_for_output(output);
+@@ -842,11 +863,21 @@ impl MoveGrab {
+         window.output_enter(&cursor_output, window.geometry()); // not accurate but...
+         window.moved_since_mapped.store(true, Ordering::SeqCst);
+ 
++        let window_offset = (initial_window_location
++            - start_data.location().as_global().to_i32_round())
++        .as_logical();
++        let size = window.geometry().size;
++        window.jelly.lock().unwrap().hold(
++            start_data.location(),
++            [
++                -window_offset.x as f32 / size.w.max(1) as f32,
++                -window_offset.y as f32 / size.h.max(1) as f32,
++            ],
++        );
++
+         let grab_state = MoveGrabState {
+             window: window.clone(),
+-            window_offset: (initial_window_location
+-                - start_data.location().as_global().to_i32_round())
+-            .as_logical(),
++            window_offset,
+             indicator_thickness,
+             start: Instant::now(),
+             stacking_indicator: None,
+diff --git a/src/shell/layout/floating/grabs/resize.rs b/src/shell/layout/floating/grabs/resize.rs
+index 9d76767..debb49d 100644
+--- a/src/shell/layout/floating/grabs/resize.rs
++++ b/src/shell/layout/floating/grabs/resize.rs
+@@ -3,7 +3,7 @@
+ use std::sync::atomic::{AtomicBool, Ordering};
+ 
+ use crate::{
+-    backend::render::cursor::CursorState,
++    backend::render::{cursor::CursorState, warp::keep_place},
+     shell::{
+         element::CosmicMapped,
+         focus::target::PointerFocusTarget,
+@@ -637,6 +637,13 @@ impl ResizeSurfaceGrab {
+                 && !window.is_resizing(false).unwrap_or(false)
+             {
+                 *resize_state = None;
++                keep_place(
++                    &window.active_window().app_id(),
++                    Rectangle::new(
++                        new_location.unwrap_or(location).to_local(output),
++                        window.geometry().size.as_local(),
++                    ),
++                );
+             }
+             std::mem::drop(resize_state);
+ 
 diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
-index da54445..4a84888 100644
+index da54445..f05d030 100644
 --- a/src/shell/layout/floating/mod.rs
 +++ b/src/shell/layout/floating/mod.rs
-@@ -472,10 +472,11 @@ impl FloatingLayout {
+@@ -29,7 +29,11 @@ use smithay::{
+ };
+ 
+ use crate::{
+-    backend::render::{IndicatorShader, Key, Usage, element::AsGlowRenderer},
++    backend::render::{
++        IndicatorShader, Key, Usage,
++        element::AsGlowRenderer,
++        warp::{chosen, keep_place, kept_place, paced},
++    },
+     shell::{
+         CosmicSurface, Direction, ManagedLayer, MoveResult, ResizeMode,
+         element::{
+@@ -53,6 +57,9 @@ mod grabs;
+ pub use self::grabs::*;
+ 
+ pub const ANIMATION_DURATION: Duration = Duration::from_millis(200);
++const MAXIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(300);
++const OPEN_ANIMATION_DURATION: Duration = Duration::from_millis(240);
++const GENIE_ANIMATION_DURATION: Duration = Duration::from_millis(460);
+ pub const MINIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
+ const SHAKE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
+ const SHAKE_AMPLITUDE: f32 = 10.0;
+@@ -79,16 +86,23 @@ enum Animation {
+         start: Instant,
+         previous_geometry: Rectangle<i32, Local>,
+         target_geometry: Rectangle<i32, Local>,
++        genie: bool,
+     },
+     Unminimize {
+         start: Instant,
+         previous_geometry: Rectangle<i32, Local>,
+         target_geometry: Rectangle<i32, Local>,
++        genie: bool,
+     },
+     Shake {
+         start: Instant,
+         geometry: Rectangle<i32, Local>,
+     },
++    /// A new window grows out of a slightly smaller one.
++    Open {
++        start: Instant,
++        previous_geometry: Rectangle<i32, Local>,
++    },
+ }
+ 
+ impl Animation {
+@@ -98,28 +112,52 @@ impl Animation {
+             Animation::Minimize { start, .. } => start,
+             Animation::Unminimize { start, .. } => start,
+             Animation::Shake { start, .. } => start,
++            Animation::Open { start, .. } => start,
+         }
+     }
+ 
+     fn alpha(&self) -> f32 {
+         match self {
+             Animation::Tiled { .. } | Animation::Shake { .. } => 1.0,
+-            Animation::Minimize { start, .. } => {
+-                let percentage = Instant::now()
+-                    .duration_since(*start)
+-                    .min(MINIMIZE_ANIMATION_DURATION)
+-                    .as_secs_f32()
+-                    / MINIMIZE_ANIMATION_DURATION.as_secs_f32();
+-                1.0 - ((percentage - 0.5).max(0.0) * 2.0)
++            Animation::Minimize { .. } => 1.0 - ((self.progress() - 0.5).max(0.0) * 2.0),
++            Animation::Unminimize { .. } | Animation::Open { .. } => {
++                (self.progress() * 2.0).min(1.0)
+             }
+-            Animation::Unminimize { start, .. } => {
+-                let percentage = Instant::now()
+-                    .duration_since(*start)
+-                    .min(MINIMIZE_ANIMATION_DURATION)
+-                    .as_secs_f32()
+-                    / MINIMIZE_ANIMATION_DURATION.as_secs_f32();
+-                (percentage * 2.0).min(1.0)
++        }
++    }
++
++    fn duration(&self) -> Duration {
++        paced(match self {
++            Animation::Tiled { .. } => MAXIMIZE_ANIMATION_DURATION,
++            Animation::Shake { .. } => SHAKE_ANIMATION_DURATION,
++            Animation::Open { .. } => OPEN_ANIMATION_DURATION,
++            Animation::Minimize { genie: true, .. } | Animation::Unminimize { genie: true, .. } => {
++                GENIE_ANIMATION_DURATION
+             }
++            _ => MINIMIZE_ANIMATION_DURATION,
++        })
++    }
++
++    fn progress(&self) -> f32 {
++        (self.start().elapsed().as_secs_f32() / self.duration().as_secs_f32()).min(1.0)
++    }
++
++    /// The window, its icon in the dock, and how far it is on the way there.
++    fn genie(&self) -> Option<(Rectangle<i32, Local>, Rectangle<i32, Local>, f32)> {
++        match self {
++            Animation::Minimize {
++                previous_geometry,
++                target_geometry,
++                genie: true,
++                ..
++            } => Some((*previous_geometry, *target_geometry, self.progress())),
++            Animation::Unminimize {
++                previous_geometry,
++                target_geometry,
++                genie: true,
++                ..
++            } => Some((*target_geometry, *previous_geometry, 1.0 - self.progress())),
++            _ => None,
+         }
+     }
+ 
+@@ -135,6 +173,9 @@ impl Animation {
+                 previous_geometry, ..
+             } => previous_geometry,
+             Animation::Shake { geometry, .. } => geometry,
++            Animation::Open {
++                previous_geometry, ..
++            } => previous_geometry,
+         }
+     }
+ 
+@@ -145,13 +186,9 @@ impl Animation {
+         tiled_state: Option<&TiledCorners>,
+         gaps: (i32, i32),
+     ) -> Rectangle<i32, Local> {
+-        let (duration, target_rect) = match self {
+-            Animation::Shake { start, geometry } => {
+-                let progress = Instant::now()
+-                    .duration_since(*start)
+-                    .min(SHAKE_ANIMATION_DURATION)
+-                    .as_secs_f32()
+-                    / SHAKE_ANIMATION_DURATION.as_secs_f32();
++        let target_rect = match self {
++            Animation::Shake { geometry, .. } => {
++                let progress = self.progress();
+                 let envelope: f32 = ease(EaseOutCubic, 1.0, 0.0, progress);
+                 let offset =
+                     (SHAKE_AMPLITUDE * envelope * (progress * 3.0 * std::f32::consts::TAU).sin())
+@@ -166,31 +203,27 @@ impl Animation {
+             }
+             | Animation::Unminimize {
+                 target_geometry, ..
+-            } => (MINIMIZE_ANIMATION_DURATION, *target_geometry),
++            } => *target_geometry,
++            Animation::Open { .. } => current_geometry,
+             Animation::Tiled { .. } => {
+-                let target_geometry = if let Some(target_rect) =
++                if let Some(target_rect) =
+                     tiled_state.map(|state| state.relative_geometry(output_geometry, gaps))
+                 {
+                     target_rect
+                 } else {
+                     current_geometry
+-                };
+-                (ANIMATION_DURATION, target_geometry)
++                }
+             }
+         };
+-        let previous_rect = *self.previous_geometry();
+-        let start = *self.start();
+-        let now = Instant::now();
+-        let progress =
+-            now.duration_since(start).min(duration).as_secs_f64() / duration.as_secs_f64();
+-
+-        ease(
+-            EaseInOutCubic,
+-            EaseRectangle(previous_rect),
+-            EaseRectangle(target_rect),
+-            progress,
+-        )
+-        .unwrap()
++        let from = EaseRectangle(*self.previous_geometry());
++        let to = EaseRectangle(target_rect);
++        let progress = self.progress() as f64;
++        // Something new comes quickly and settles gently.
++        if matches!(self, Animation::Open { .. }) {
++            ease(EaseOutCubic, from, to, progress).unwrap()
++        } else {
++            ease(EaseInOutCubic, from, to, progress).unwrap()
++        }
+     }
+ }
+ 
+@@ -401,7 +434,7 @@ impl FloatingLayout {
+ 
+         mapped.moved_since_mapped.store(true, Ordering::SeqCst);
+ 
+-        if animate {
++        if animate && chosen("maximise-effect") != "off" {
+             if let Some(existing_anim) = self.animations.get_mut(&mapped) {
+                 match existing_anim {
+                     Animation::Unminimize {
+@@ -411,6 +444,7 @@ impl FloatingLayout {
+                     }
+                     Animation::Minimize { .. }
+                     | Animation::Tiled { .. }
++                    | Animation::Open { .. }
+                     | Animation::Shake { .. } => {}
+                 }
+             } else {
+@@ -457,6 +491,7 @@ impl FloatingLayout {
+         anchor: Option<Rectangle<i32, Local>>,
+     ) {
+         let already_mapped = self.space.element_geometry(&mapped).map(RectExt::as_local);
++        let new = position.is_none() && prev.is_none() && already_mapped.is_none();
+         let mut win_geo = mapped.geometry().as_local();
+ 
+         let output = self.space.outputs().next().unwrap().clone();
+@@ -465,17 +500,29 @@ impl FloatingLayout {
+         mapped.set_bounds(output_geometry.size);
+         let last_geometry = *mapped.last_geometry.lock().unwrap();
+         let min_size = mapped.min_size().unwrap_or((320, 240).into());
++        let app_id = mapped.active_window().app_id();
++        // The screen may be smaller than last time.
++        let kept = kept_place(&app_id).filter(|_| new).map(|mut kept| {
++            let zone = output_geometry.as_local();
++            kept.size.w = kept.size.w.max(min_size.w).min(zone.size.w);
++            kept.size.h = kept.size.h.max(min_size.h).min(zone.size.h);
++            let end = zone.loc + zone.size - kept.size;
++            kept.loc.x = kept.loc.x.min(end.x).max(zone.loc.x);
++            kept.loc.y = kept.loc.y.min(end.y).max(zone.loc.y);
++            kept
++        });
+ 
+         if let Some(size) = size
+             .map(SizeExt::as_local)
+-            .or(last_geometry.map(|g| g.size))
++            .or(last_geometry.or(kept).map(|g| g.size))
          {
              win_geo.size = size;
          } else {
@@ -644,6 +1721,209 @@ index da54445..4a84888 100644
                  )
                      .into(),
              );
+@@ -515,7 +562,7 @@ impl FloatingLayout {
+         }
+ 
+         let position = position
+-            .or_else(|| last_geometry.map(|g| g.loc))
++            .or_else(|| last_geometry.or(kept).map(|g| g.loc))
+             .or_else(|| {
+                 anchor.map(|anchor| centered_on(win_geo.size, anchor, output_geometry.as_local()))
+             })
+@@ -653,13 +700,28 @@ impl FloatingLayout {
+         mapped.set_tiled(false);
+         mapped.set_geometry(Rectangle::new(position, win_geo.size).to_global(&output));
+         mapped.configure();
++        keep_place(&app_id, Rectangle::new(position, win_geo.size));
+ 
+         if let Some(previous_geometry) = prev.or(already_mapped) {
++            if chosen("maximise-effect") != "off" {
++                self.animations.insert(
++                    mapped.clone(),
++                    Animation::Tiled {
++                        start: Instant::now(),
++                        previous_geometry,
++                    },
++                );
++            }
++        } else if new && chosen("open-effect") != "off" {
++            let by = Point::<i32, Local>::from((win_geo.size.w / 16, win_geo.size.h / 16));
+             self.animations.insert(
+                 mapped.clone(),
+-                Animation::Tiled {
++                Animation::Open {
+                     start: Instant::now(),
+-                    previous_geometry,
++                    previous_geometry: Rectangle::new(
++                        position + by,
++                        (win_geo.size.w - by.x * 2, win_geo.size.h - by.y * 2).into(),
++                    ),
+                 },
+             );
+         }
+@@ -698,14 +760,18 @@ impl FloatingLayout {
+         self.space.refresh();
+         let target_geometry = self.space.element_geometry(&mapped).unwrap().as_local();
+ 
+-        self.animations.insert(
+-            mapped,
+-            Animation::Unminimize {
+-                start: Instant::now(),
+-                previous_geometry: from,
+-                target_geometry,
+-            },
+-        );
++        let effect = chosen("minimise-effect");
++        if effect != "off" {
++            self.animations.insert(
++                mapped,
++                Animation::Unminimize {
++                    start: Instant::now(),
++                    previous_geometry: from,
++                    target_geometry,
++                    genie: effect != "scale",
++                },
++            );
++        }
+     }
+ 
+     pub fn unmap(
+@@ -716,7 +782,8 @@ impl FloatingLayout {
+         let mut mapped_geometry = self.space.element_geometry(window).map(RectExt::as_local)?;
+         let _ = self.animations.remove(window);
+ 
+-        if let Some(to) = to {
++        let effect = chosen("minimise-effect");
++        if let Some(to) = to.filter(|_| effect != "off") {
+             self.animations.insert(
+                 window.clone(),
+                 Animation::Minimize {
+@@ -729,6 +796,7 @@ impl FloatingLayout {
+                         mapped_geometry
+                     },
+                     target_geometry: to,
++                    genie: effect != "scale",
+                 },
+             );
+         }
+@@ -753,6 +821,12 @@ impl FloatingLayout {
+         }
+ 
+         self.space.unmap_elem(window);
++        // Off the screen, a window lets go of its pictures. It needs them until it has reached the dock.
++        if self.animations.contains_key(window) {
++            let output = self.space.outputs().next().unwrap();
++            SpaceElement::output_enter(window, output, window.geometry());
++            SpaceElement::refresh(window);
++        }
+         if let Some(pos) = self.spawn_order.iter().position(|w| w == window) {
+             self.spawn_order.truncate(pos);
+         }
+@@ -1455,18 +1529,20 @@ impl FloatingLayout {
+     }
+ 
+     pub fn animations_going(&self) -> bool {
+-        self.dirty.swap(false, Ordering::SeqCst) || !self.animations.is_empty()
++        self.dirty.swap(false, Ordering::SeqCst)
++            || !self.animations.is_empty()
++            || self.space.elements().any(|e| e.jelly.lock().unwrap().moving())
+     }
+ 
+     pub fn update_animation_state(&mut self) {
+         let was_empty = self.animations.is_empty();
+-        self.animations.retain(|_, anim| {
+-            let duration = match anim {
+-                Animation::Tiled { .. } => ANIMATION_DURATION,
+-                Animation::Shake { .. } => SHAKE_ANIMATION_DURATION,
+-                _ => MINIMIZE_ANIMATION_DURATION,
+-            };
+-            Instant::now().duration_since(*anim.start()) < duration
++        let output = self.space.outputs().next();
++        self.animations.retain(|window, anim| {
++            let going = anim.progress() < 1.0;
++            if let (false, Animation::Minimize { .. }, Some(output)) = (going, &*anim, output) {
++                SpaceElement::output_leave(window, output);
++            }
++            going
+         });
+         if self.animations.is_empty() != was_empty {
+             self.dirty.store(true, Ordering::SeqCst);
+@@ -1573,6 +1649,7 @@ impl FloatingLayout {
+         };
+         let output_scale = output.current_scale().fractional_scale();
+         let mut lower_elements = SmallVec::<[_; 4]>::new_const();
++        let full_alpha = alpha;
+ 
+         for elem in self
+             .animations
+@@ -1586,9 +1663,39 @@ impl FloatingLayout {
+                 .get(elem)
+                 .map(|anim| (*anim.previous_geometry(), alpha * anim.alpha()))
+                 .unwrap_or_else(|| (self.space.element_geometry(elem).unwrap().as_local(), alpha));
++            let genie = self.animations.get(elem).and_then(Animation::genie);
++            // Poured into the dock, the window itself is drawn whole and in its place.
++            let alpha = if let Some((window, ..)) = genie {
++                geometry = window;
++                full_alpha
++            } else {
++                alpha
++            };
+             let render_location = geometry.loc - elem.geometry().loc.as_local();
+ 
+-            let maybe_map = if let Some(anim) = self.animations.get(elem) {
++            let radii = elem.corner_radius(geometry.size.as_logical(), 0);
++            let warp = if let Some((window, icon, amount)) = genie {
++                Some(elem.jelly.lock().unwrap().genie(
++                    window.as_logical(),
++                    radii,
++                    output_scale,
++                    icon.as_logical(),
++                    // Slow at both ends.
++                    amount * amount * (3.0 - 2.0 * amount) * 0.5 + amount * 0.5,
++                ))
++            } else if self.animations.contains_key(elem) {
++                None
++            } else {
++                let mut jelly = elem.jelly.lock().unwrap();
++                jelly.let_go();
++                jelly.elements(geometry.as_logical(), radii, output_scale)
++            };
++            let below = warp.map(|[above, below]| {
++                push(CosmicMappedRenderElement::Warp(above));
++                below
++            });
++
++            let maybe_map = if let Some(anim) = self.animations.get(elem).filter(|_| genie.is_none()) {
+                 let original_geo = anim.previous_geometry();
+                 geometry = anim.geometry(
+                     output_geometry,
+@@ -1732,6 +1839,9 @@ impl FloatingLayout {
+             for elem in lower_elements.drain(..) {
+                 push(elem);
+             }
++            if let Some(below) = below {
++                push(CosmicMappedRenderElement::Warp(below));
++            }
+         }
+     }
+ 
+diff --git a/src/shell/mod.rs b/src/shell/mod.rs
+index be53df4..5d44270 100644
+--- a/src/shell/mod.rs
++++ b/src/shell/mod.rs
+@@ -2444,6 +2444,12 @@ impl Shell {
+                         .is_some_and(|state| state.lock().unwrap().is_animating())
+                 })
+             })
++            || self.seats.iter().any(|seat| {
++                seat.user_data()
++                    .get::<SeatMoveGrabState>()
++                    .and_then(|state| state.lock().unwrap().as_ref().map(|s| s.element()))
++                    .is_some_and(|window| window.jelly.lock().unwrap().moving())
++            })
+             || self.seats.iter().any(|seat| {
+                 seat.user_data()
+                     .get::<crate::backend::render::cursor::CursorState>()
 diff --git a/src/state.rs b/src/state.rs
 index e88f00c..3d4ab04 100644
 --- a/src/state.rs

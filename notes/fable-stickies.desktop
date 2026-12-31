@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Stickies
+GenericName=Sticky Notes
+Comment=Small coloured notes on your desktop
+Exec=fable-notes --stickies
+Icon=fable-stickies
+Categories=Utility;TextEditor;
+Keywords=sticky;notes;reminder;postit;
+StartupNotify=true
+StartupWMClass=fable-stickies

@@ -1,6 +1,7 @@
 import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
 
 export struct Item { id: string, head: string, title: string, sub: string, kind: int, on: bool, value: float, choices: [string], pick: int, button: string, second: string, first: bool, last: bool }
+export struct Hit { page: int, name: string }
 export struct Picture { image: image, path: string, here: bool }
 export struct Look { image: image, id: string, name: string, accent: color, here: bool }
 
@@ -12,11 +13,13 @@ export global C {
     in property <color> side-top: #63333d;
     in property <color> side-middle: #46263f;
     in property <color> side-low: #34213a;
-    out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #ef8a17, #3f8fd6, #6a6f7b, #55585f];
+    out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #17181c, #12a594, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #ef8a17, #3f8fd6, #6a6f7b, #55585f];
     out property <[string]> glyphs: [
         "M3 9.5C8 5 16 5 21 9.5M6 13C9.5 10 14.5 10 18 13M9 16.5C11 15 13 15 15 16.5M12 19.6V19.7",
         "M7 7.5L17 16.5L12 21V3L17 7.5L7 16.5",
         "M12 3A9 9 0 1 0 12 21C14 21 14 19 13.3 18C12.5 16.5 13.5 15 15 15H18C20 15 21 13.5 21 12C21 7 17 3 12 3M7.5 12V12.1M9.5 7.8V7.9M14.5 7.8V7.9",
+        "M7 8.500H17A3.5 3.5 0 0 1 17 15.500H7A3.5 3.5 0 0 1 7 8.500",
+        "M3 9C5 5 7.5 5 9.5 9C11.5 13 14 13 16 9C17.5 6 19.5 6 21 8M3 17C5 13 7.5 13 9.5 17C11.5 20.5 14 20.5 16 17C17.5 14 19.5 14 21 16",
         "M3 5H21V16H3ZM9 20H15M12 16V20",
         "M4 9.5V14.5H8L13 19V5L8 9.5ZM16.5 9C18 10.8 18 13.2 16.5 15M19 6.5C22 10 22 14 19 17.5",
         "M6 17V11A6 6 0 0 1 18 11V17L19.5 18.5H4.5ZM10 21H14",
@@ -130,6 +133,7 @@ export component App inherits Window {
     background: C.page; default-font-size: 13px;
     in property <[string]> pages;
     in-out property <int> page;
+    in property <[Hit]> hits;
     in property <[Item]> items;
     in property <[Picture]> pictures;
     in property <[Look]> looks;
@@ -143,6 +147,7 @@ export component App inherits Window {
     in property <bool> ask-field;
     in property <bool> ask-secret;
     callback show(int);
+    callback search(string);
     callback change(int, string);
     callback press(int, int);
     callback picture(string);
@@ -154,6 +159,22 @@ export component App inherits Window {
     HorizontalLayout {
         Rectangle {
             width: 196px; background: @linear-gradient(180deg, C.side-top, C.side-middle 60%, C.side-low);
+            VerticalLayout {
+            VerticalLayout {
+                padding: 9px; padding-top: 12px; padding-bottom: 6px;
+                Rectangle {
+                    height: 30px; border-radius: 8px; background: #ffffff22; border-width: find.has-focus ? 2px : 0px; border-color: #ffffffa0;
+                    Path { x: 8px; width: 14px; height: 14px; viewbox-width: 24; viewbox-height: 24; stroke: #ffffffc0; stroke-width: 1.6px; commands: "M10.5 4A6.500 6.500 0 1 0 10.5 17A6.500 6.500 0 1 0 10.5 4M15.5 15.500L20.5 20.5"; }
+                    if find.text == "": Label { x: 29px; width: parent.width - 34px; height: 100%; text: "Search settings"; color: #ffffffc0; font-size: 12.5px; }
+                    find := TextInput {
+                        x: 29px; width: parent.width - 36px; height: 100%; color: C.text; font-size: 12.5px; vertical-alignment: center; single-line: true; selection-background-color: C.accent;
+                        accessible-role: text-input; accessible-label: "Search settings";
+                        edited => { root.search(self.text); }
+                        accepted => { if root.hits.length > 0 { self.text = ""; root.show(root.hits[0].page); } }
+                        key-pressed(e) => { if e.text == Key.Escape { self.text = ""; return accept; } reject }
+                    }
+                }
+            }
             FocusScope {
                 accessible-role: list; accessible-label: "Pages";
                 key-pressed(e) => {
@@ -161,9 +182,17 @@ export component App inherits Window {
                     if e.text == Key.UpArrow && root.page > 0 { root.show(root.page - 1); return accept; }
                     reject
                 }
-                VerticalLayout {
-                    padding: 9px; padding-top: 12px; alignment: start; spacing: 2px;
-                    for name[i] in root.pages: Rectangle {
+                ScrollView { content-width: self.visible-width; content-height: names.preferred-height; names := VerticalLayout {
+                    width: 196px; padding: 9px; padding-top: 4px; alignment: start; spacing: 2px;
+                    if find.text != "" && root.hits.length == 0: Label { height: 32px; horizontal-alignment: center; color: C.dim; text: "Nothing found"; }
+                    if find.text != "": VerticalLayout { spacing: 2px; for h in root.hits: Rectangle {
+                        height: 42px; border-radius: 8px; background: ht.has-hover ? #ffffff30 : #ffffff14;
+                        function go() { find.text = ""; root.show(h.page); }
+                        accessible-role: list-item; accessible-label: h.name + ", " + root.pages[h.page]; accessible-action-default => { self.go(); }
+                        ht := TouchArea { clicked => { parent.go(); } }
+                        VerticalLayout { padding-left: 10px; padding-right: 6px; alignment: center; Label { text: h.name; font-weight: 600; } Label { text: root.pages[h.page]; font-size: 11px; color: C.dim; } }
+                    } }
+                    if find.text == "": VerticalLayout { spacing: 2px; for name[i] in root.pages: Rectangle {
                         height: 32px; border-radius: 8px; background: i == root.page ? #ffffff33 : t.has-hover ? #ffffff18 : transparent;
                         accessible-role: list-item; accessible-label: name; accessible-item-selected: i == root.page; accessible-action-default => { root.show(i); }
                         t := TouchArea { clicked => { root.show(i); } }
@@ -173,8 +202,9 @@ export component App inherits Window {
                                 Path { width: 14px; height: 14px; viewbox-width: 24; viewbox-height: 24; stroke: #ffffff; stroke-width: 1.5px; commands: C.glyphs[i]; } } }
                             Label { text: name; }
                         }
-                    }
-                }
+                    } }
+                } }
+            }
             }
         }
         VerticalLayout {

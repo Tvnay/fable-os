@@ -20,7 +20,7 @@ impl Files {
 }
 enum Ask { Folder, Rename(PathBuf), Put { items: Vec<PathBuf>, dir: PathBuf, moving: bool }, Delete(Vec<PathBuf>), Empty, Info }
 struct State {
-    panes: [Files; 2], hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>,
+    pane: Files, hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>,
     held: (Vec<PathBuf>, bool), undo: Vec<(PathBuf, PathBuf)>, ask: Option<Ask>, typed: (String, Option<Instant>), names: HashMap<String, String>, icons: HashMap<String, Image>,
 }
 struct Ctx { ui: App, s: RefCell<State>, stop: Arc<AtomicBool> }
@@ -98,18 +98,15 @@ impl State {
 }
 
 impl Ctx {
-    fn here(&self) -> usize { self.ui.get_active() as usize }
-    fn dir(&self) -> PathBuf { self.s.borrow().panes[self.here()].dir().into() }
-    fn chosen(&self) -> Vec<PathBuf> { self.s.borrow().panes[self.here()].chosen() }
+    fn dir(&self) -> PathBuf { self.s.borrow().pane.dir().into() }
+    fn chosen(&self) -> Vec<PathBuf> { self.s.borrow().pane.chosen() }
     fn say(&self, text: &str, failed: bool) { self.ui.set_failed(failed); self.ui.set_status(text.into()) }
-    fn side(&self, p: usize) -> Side { if p == 0 { self.ui.get_left() } else { self.ui.get_right() } }
-    fn set_side(&self, p: usize, s: Side) { if p == 0 { self.ui.set_left(s) } else { self.ui.set_right(s) } }
 
     /// Reads the folder again. The selection stays with the files, or goes to `find`.
-    fn load(&self, p: usize, find: Option<&Path>) {
+    fn load(&self, find: Option<&Path>) {
         let mut s = self.s.borrow_mut();
         let hidden = s.hidden;
-        let f = &mut s.panes[p];
+        let f = &mut s.pane;
         while !f.dir().is_dir() && f.tabs[f.tab].dir.pop() {}
         f.seen = f.dir().metadata().and_then(|m| m.modified()).ok();
         let (items, empty) = match ops::list(f.dir(), hidden, &f.filter, f.sort, f.down) {
@@ -129,15 +126,15 @@ impl Ctx {
         let crumbs = strings(crumbs.into_iter().take(4).collect::<Vec<_>>().into_iter().rev());
         let (rows, tab, sort, down) = (f.rows.clone(), f.tab as i32, f.sort as i32, f.down);
         drop(s);
-        self.set_side(p, Side { rows: ModelRc::from(rows), tabs, tab, crumbs, sort, down, foot: "".into(), empty: empty.into() });
-        self.paint(p);
-        if find.is_some() { self.ui.invoke_reveal(p as i32, at as i32) }
-        if p == self.here() { self.around() }
+        self.ui.set_side(Side { rows: ModelRc::from(rows), tabs, tab, crumbs, sort, down, foot: "".into(), empty: empty.into() });
+        self.paint();
+        if find.is_some() { self.ui.invoke_reveal(at as i32) }
+        self.around();
     }
     /// Shows the rows as they are now; only rows that changed are drawn again.
-    fn paint(&self, p: usize) {
+    fn paint(&self) {
         let mut s = self.s.borrow_mut();
-        let (items, picked) = (std::mem::take(&mut s.panes[p].items), std::mem::take(&mut s.panes[p].picked));
+        let (items, picked) = (std::mem::take(&mut s.pane.items), std::mem::take(&mut s.pane.picked));
         let new: Vec<Row> = items.iter().zip(&picked).map(|(i, k)| s.row(i, *k)).collect();
         let real = items.iter().filter(|i| !i.up);
         let (dirs, files) = (real.clone().filter(|i| i.dir).count(), real.clone().filter(|i| !i.dir).count());
@@ -146,24 +143,22 @@ impl Ctx {
         let foot = format!("{files} file{}, {dirs} folder{}, {}", if files == 1 { "" } else { "s" }, if dirs == 1 { "" } else { "s" }, sum(&mut real.clone()));
         let foot = if on.is_empty() { foot } else { format!("{} selected, {}  ·  {foot}", many(on.len()), sum(&mut on.iter().copied())) };
         let (count, zip) = (on.len() as i32, matches!(on[..], [i] if !i.dir && ops::is_archive(&i.name)));
-        let f = &mut s.panes[p];
+        let f = &mut s.pane;
         (f.items, f.picked) = (items, picked);
         let (rows, at) = (f.rows.clone(), f.at as i32);
         drop(s);
         if rows.row_count() == new.len() { for (i, r) in new.into_iter().enumerate() { if rows.row_data(i).as_ref() != Some(&r) { rows.set_row_data(i, r) } } } else { rows.set_vec(new) }
-        if p == 0 { self.ui.set_left_current(at) } else { self.ui.set_right_current(at) }
-        let mut side = self.side(p);
+        self.ui.set_current(at);
+        let mut side = self.ui.get_side();
         side.foot = foot.into();
-        self.set_side(p, side);
-        if p == self.here() {
-            self.ui.set_count(count);
-            self.ui.set_archive(zip);
-        }
+        self.ui.set_side(side);
+        self.ui.set_count(count);
+        self.ui.set_archive(zip);
     }
     /// What depends on the folder of the pane in use.
     fn around(&self) {
         let s = self.s.borrow();
-        let f = &s.panes[self.here()];
+        let f = &s.pane;
         let (free, all) = ops::space(f.dir());
         self.ui.set_free(format!("Free {} / {}", ops::bytes(free), ops::bytes(all)).into());
         self.ui.set_used(if all == 0 { 0. } else { 1. - free as f32 / all as f32 });
@@ -199,41 +194,39 @@ impl Ctx {
         self.around();
     }
 
-    fn go(&self, p: usize, to: PathBuf, find: Option<&Path>) {
+    fn go(&self, to: PathBuf, find: Option<&Path>) {
         if let Err(e) = std::fs::read_dir(&to) { return self.say(&format!("{} cannot be opened: {e}", name(&to)), true) }
         {
             let mut s = self.s.borrow_mut();
-            let f = &mut s.panes[p];
+            let f = &mut s.pane;
             let t = &mut f.tabs[f.tab];
             if t.dir != to { let old = std::mem::replace(&mut t.dir, to); t.back.push(old); t.forward.clear() }
         }
-        self.arrive(p, find);
+        self.arrive(find);
     }
-    fn arrive(&self, p: usize, find: Option<&Path>) {
-        { let mut s = self.s.borrow_mut(); let f = &mut s.panes[p]; f.filter.clear(); f.picked.fill(false); f.at = 0 }
+    fn arrive(&self, find: Option<&Path>) {
+        { let mut s = self.s.borrow_mut(); let f = &mut s.pane; f.filter.clear(); f.picked.fill(false); f.at = 0 }
         self.ui.invoke_clear_filter();
         self.say("", false);
-        self.load(p, find);
-        if find.is_none() { self.ui.invoke_reveal(p as i32, 0) }
+        self.load(find);
+        if find.is_none() { self.ui.invoke_reveal(0) }
     }
     fn step(&self, back: bool) {
-        let p = self.here();
         let from = {
             let mut s = self.s.borrow_mut();
-            let f = &mut s.panes[p];
+            let f = &mut s.pane;
             let t = &mut f.tabs[f.tab];
             let Some(to) = (if back { &mut t.back } else { &mut t.forward }).pop() else { return };
             let old = std::mem::replace(&mut t.dir, to);
             (if back { &mut t.forward } else { &mut t.back }).push(old.clone());
             old
         };
-        self.arrive(p, Some(&from));
+        self.arrive(Some(&from));
     }
-    fn up(&self, p: usize) { let d = self.s.borrow().panes[p].dir().to_path_buf(); if let Some(u) = d.parent() { self.go(p, u.into(), Some(&d)) } }
-    fn focus(&self, p: usize) { if p != self.here() { self.ui.set_active(p as i32); self.ui.invoke_clear_filter(); self.paint(p); self.around() } }
-    fn open(&self, p: usize, i: usize) {
-        let Some(item) = self.s.borrow().panes[p].items.get(i).cloned() else { return };
-        if item.up { self.up(p) } else if item.dir { self.go(p, item.path, None) } else { self.launch(&[item.path]) }
+    fn up(&self) { let d = self.s.borrow().pane.dir().to_path_buf(); if let Some(u) = d.parent() { self.go(u.into(), Some(&d)) } }
+    fn open(&self, i: usize) {
+        let Some(item) = self.s.borrow().pane.items.get(i).cloned() else { return };
+        if item.up { self.up() } else if item.dir { self.go(item.path, None) } else { self.launch(&[item.path]) }
     }
     fn launch(&self, files: &[PathBuf]) { self.say(&format!("Opening {}…", what(files)), false); start(Command::new("gio").arg("open").args(files)) }
 
@@ -247,7 +240,7 @@ impl Ctx {
             let end = work(&stop, &|t| on_ui(move |c| if c.ui.get_busy() { c.say(&t, false) }));
             on_ui(move |c| {
                 c.ui.set_busy(false);
-                for p in 0..2 { c.load(p, None) }
+                c.load(None);
                 let ok = end.is_ok();
                 then(c);
                 match end { Ok(t) => c.say(&t, false), Err(e) => c.say(&e, true) }
@@ -307,14 +300,14 @@ impl Ctx {
         self.ui.set_ask("".into());
         self.ui.set_ask_field(false);
         self.ui.invoke_focus_list();
-        let (p, dir) = (self.here(), self.dir());
+        let dir = self.dir();
         if i < 0 { return }
         match a {
             Ask::Folder => {
                 if text.trim().is_empty() || text == "." || text == ".." || text.contains('/') { return self.say("A name cannot be empty or contain /", true) }
-                match std::fs::create_dir(dir.join(text)) { Ok(()) => self.load(p, Some(&dir.join(text))), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.say(&format!("{text} already exists"), true), Err(e) => self.say(&format!("Could not make the folder: {e}"), true) }
+                match std::fs::create_dir(dir.join(text)) { Ok(()) => self.load(Some(&dir.join(text))), Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => self.say(&format!("{text} already exists"), true), Err(e) => self.say(&format!("Could not make the folder: {e}"), true) }
             }
-            Ask::Rename(from) => match ops::rename(&from, text) { Ok(to) => { if to != from { self.s.borrow_mut().undo = vec![(to.clone(), from)] } self.load(p, Some(&to)) } Err(e) => self.say(&e, true) },
+            Ask::Rename(from) => match ops::rename(&from, text) { Ok(to) => { if to != from { self.s.borrow_mut().undo = vec![(to.clone(), from)] } self.load(Some(&to)) } Err(e) => self.say(&e, true) },
             Ask::Put { items, dir, moving } => self.put_now(items, dir, moving, [Clash::KeepBoth, Clash::Replace, Clash::Skip][i as usize]),
             Ask::Delete(items) => self.job(move |_, tell| { tell("Deleting…".into()); for i in &items { ops::delete(i)? } Ok(format!("{} deleted", what(&items))) }, |_| ()),
             Ask::Empty => self.job(|_, tell| {
@@ -354,7 +347,7 @@ impl Ctx {
         clip("text/uri-list", &items.iter().map(|p| format!("file://{}\r\n", ops::encode(p))).collect::<String>());
         self.say(&format!("{} ready to paste", what(&items)), false);
         self.s.borrow_mut().held = (items, cut);
-        for p in 0..2 { self.paint(p) }
+        self.paint();
     }
     fn paste(&self) {
         let held = self.s.borrow().held.clone();
@@ -369,26 +362,24 @@ impl Ctx {
         let (text, dir) = (text.trim(), self.dir());
         if text.is_empty() { return }
         let to = match text.strip_prefix('~') { Some(r) if r.is_empty() || r.starts_with('/') => ops::home().join(r.trim_start_matches('/')), _ => dir.join(text) };
-        if let Ok(to) = to.canonicalize() && to.is_dir() { return self.go(self.here(), to, None) }
+        if let Ok(to) = to.canonicalize() && to.is_dir() { return self.go(to, None) }
         let shell = std::env::var("SHELL").unwrap_or("/bin/sh".into());
         start(Command::new("konsole").arg("--workdir").arg(dir).args(["--hold", "-e", &shell, "-c", text]));
     }
 
     fn act(&self, what_to_do: &str) {
-        let (p, items) = (self.here(), self.chosen());
+        let items = self.chosen();
         match what_to_do {
             "back" => self.step(true),
             "forward" => self.step(false),
-            "reload" => { self.places(); for p in 0..2 { self.load(p, None) } }
-            "hidden" => { let h = !self.ui.get_hidden(); self.ui.set_hidden(h); self.s.borrow_mut().hidden = h; for p in 0..2 { self.load(p, None) } }
-            "two" => { let two = !self.ui.get_two(); self.ui.set_two(two); if !two { self.focus(0) } }
+            "reload" => { self.places(); self.load(None) }
+            "hidden" => { let h = !self.ui.get_hidden(); self.ui.set_hidden(h); self.s.borrow_mut().hidden = h; self.load(None) }
             "terminal" => start(Command::new("konsole").arg("--workdir").arg(self.dir())),
-            "open" => { let s = self.s.borrow(); let f = &s.panes[p]; let one = f.picked.iter().position(|x| *x); drop(s); if items.len() == 1 { self.open(p, one.unwrap()) } else if !items.is_empty() { self.launch(&items) } }
+            "open" => { let s = self.s.borrow(); let f = &s.pane; let one = f.picked.iter().position(|x| *x); drop(s); if items.len() == 1 { self.open(one.unwrap()) } else if !items.is_empty() { self.launch(&items) } }
             "edit" => {
                 let files: Vec<_> = items.into_iter().filter(|f| f.is_file()).collect();
                 match apps_for("text/plain").first() { _ if files.is_empty() => self.say("Only files can be edited", true), Some(a) => start(Command::new("gio").arg("launch").arg(a).args(&files)), None => self.say("There is no text editor. Fable Store has some.", true) }
             }
-            "copy-over" | "move-over" => { let to = self.s.borrow().panes[1 - p].dir().to_path_buf(); if self.ui.get_two() { if to == self.dir() { self.say("Both panes show the same folder. Open the target in the other pane.", true) } else { self.put(items, to, what_to_do == "move-over") } } }
             "mkdir" => self.ask(Ask::Folder, "New folder", "", Some("New Folder"), &["Create"]),
             "rename" => if let [one] = &items[..] { self.ask(Ask::Rename(one.clone()), &format!("Rename {}", name(one)), "", Some(&name(one)), &["Rename"]) },
             "trash" => self.trash(items),
@@ -406,20 +397,18 @@ impl Ctx {
             _ => if self.ui.get_busy() { self.say("Still working. Wait for it, or cancel it first.", true) } else { let _ = slint::quit_event_loop(); },
         }
     }
-    fn tab(&self, p: usize, i: i32) {
-        { let mut s = self.s.borrow_mut(); let f = &mut s.panes[p]; if i < 0 { let dir = f.dir().to_path_buf(); f.tabs.push(Tab { dir, ..Default::default() }); f.tab = f.tabs.len() - 1 } else { f.tab = (i as usize).min(f.tabs.len() - 1) } }
-        self.focus(p);
-        self.arrive(p, None);
+    fn tab(&self, i: i32) {
+        { let mut s = self.s.borrow_mut(); let f = &mut s.pane; if i < 0 { let dir = f.dir().to_path_buf(); f.tabs.push(Tab { dir, ..Default::default() }); f.tab = f.tabs.len() - 1 } else { f.tab = (i as usize).min(f.tabs.len() - 1) } }
+        self.arrive(None);
     }
-    fn close_tab(&self, p: usize, i: usize) {
-        { let mut s = self.s.borrow_mut(); let f = &mut s.panes[p]; if f.tabs.len() < 2 { return } f.tabs.remove(i); if f.tab > i || f.tab == f.tabs.len() { f.tab -= 1 } }
-        self.arrive(p, None);
+    fn close_tab(&self, i: usize) {
+        { let mut s = self.s.borrow_mut(); let f = &mut s.pane; if f.tabs.len() < 2 { return } f.tabs.remove(i); if f.tab > i || f.tab == f.tabs.len() { f.tab -= 1 } }
+        self.arrive(None);
     }
-    fn press(&self, p: usize, i: i32, ctrl: bool, shift: bool) {
-        self.focus(p);
+    fn press(&self, i: i32, ctrl: bool, shift: bool) {
         {
             let mut s = self.s.borrow_mut();
-            let f = &mut s.panes[p];
+            let f = &mut s.pane;
             if i < 0 { if !ctrl && !shift { f.picked.fill(false) } } else {
                 let i = i as usize;
                 if i >= f.items.len() { return }
@@ -428,17 +417,17 @@ impl Ctx {
                 else if !f.picked[i] || f.items[i].up { f.only(i) }
             }
         }
-        self.paint(p);
+        self.paint();
         let one = self.chosen();
         let apps = if let [one] = &one[..] && one.is_file() { apps_for(&kind_of(one)) } else { vec![] };
         self.ui.set_apps(strings(apps.iter().map(|a| std::fs::read_to_string(a).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Name=")).map(String::from)).unwrap_or(name(a)))));
         self.s.borrow_mut().apps = apps;
     }
     /// After a press without dragging: a plain click on one of several selected items selects only that one.
-    fn click(&self, p: usize, i: usize, ctrl: bool, shift: bool) {
+    fn click(&self, i: usize, ctrl: bool, shift: bool) {
         if ctrl || shift || self.chosen().len() < 2 { return }
-        self.s.borrow_mut().panes[p].only(i);
-        self.paint(p);
+        self.s.borrow_mut().pane.only(i);
+        self.paint();
     }
     fn key(&self, text: &str, ctrl: bool, shift: bool) -> bool {
         let is = |k: Key| SharedString::from(k) == text;
@@ -448,31 +437,29 @@ impl Ctx {
             if is(Key::Escape) { self.answer(-1, "") } else if is(Key::Return) && safe { self.answer(0, "") }
             return true;
         }
-        let p = self.here();
         if ctrl {
             let a = match text.to_lowercase().as_str() {
                 "c" if shift => "paths", "c" => "copy", "x" => "cut", "v" => "paste", "z" => "undo", "h" => "hidden", "r" => "reload", "i" => "info", "q" => "close", "n" if shift => "mkdir",
-                "t" => { self.tab(p, -1); return true }
-                "w" => { let (n, t) = { let s = self.s.borrow(); (s.panes[p].tabs.len(), s.panes[p].tab) }; if n > 1 { self.close_tab(p, t) } else { self.act("close") } return true }
+                "t" => { self.tab(-1); return true }
+                "w" => { let (n, t) = { let s = self.s.borrow(); (s.pane.tabs.len(), s.pane.tab) }; if n > 1 { self.close_tab(t) } else { self.act("close") } return true }
                 "f" => { self.ui.invoke_focus_filter(); return true }
                 "l" => { self.ui.invoke_focus_command(); return true }
-                "a" => { { let mut s = self.s.borrow_mut(); let f = &mut s.panes[p]; f.picked = f.items.iter().map(|i| !i.up).collect(); } self.paint(p); return true }
+                "a" => { { let mut s = self.s.borrow_mut(); let f = &mut s.pane; f.picked = f.items.iter().map(|i| !i.up).collect(); } self.paint(); return true }
                 _ => return false,
             };
             self.act(a);
             return true;
         }
-        let cols = if p == 0 { self.ui.get_left_cols() } else { self.ui.get_right_cols() } as isize;
+        let cols = self.ui.get_cols() as isize;
         let by = if is(Key::UpArrow) { -cols } else if is(Key::DownArrow) { cols } else if is(Key::PageUp) { -12 * cols } else if is(Key::PageDown) { 12 * cols } else if is(Key::Home) { -1 << 40 } else if is(Key::End) { 1 << 40 }
             else if cols > 1 && is(Key::LeftArrow) { -1 } else if cols > 1 && is(Key::RightArrow) { 1 } else { 0 };
-        if by != 0 { let (at, n) = { let s = self.s.borrow(); (s.panes[p].at as isize, s.panes[p].items.len() as isize) }; if n > 0 { self.to(p, (at + by).clamp(0, n - 1) as usize, shift) } return true }
-        if is(Key::Tab) || is(Key::Backtab) { if self.ui.get_two() { self.focus(1 - p) } }
-        else if is(Key::Return) { let at = self.s.borrow().panes[p].at; if self.chosen().len() > 1 { self.act("open") } else { self.open(p, at) } }
-        else if is(Key::Backspace) { self.up(p) }
-        else if is(Key::F2) { self.act("rename") } else if is(Key::F3) { self.act("open") } else if is(Key::F4) { self.act("edit") } else if is(Key::F5) { self.act("copy-over") } else if is(Key::F6) { self.act("move-over") } else if is(Key::F7) { self.act("mkdir") }
+        if by != 0 { let (at, n) = { let s = self.s.borrow(); (s.pane.at as isize, s.pane.items.len() as isize) }; if n > 0 { self.to((at + by).clamp(0, n - 1) as usize, shift) } return true }
+        if is(Key::Return) { let at = self.s.borrow().pane.at; if self.chosen().len() > 1 { self.act("open") } else { self.open(at) } }
+        else if is(Key::Backspace) { self.up() }
+        else if is(Key::F2) { self.act("rename") } else if is(Key::F3) { self.act("open") } else if is(Key::F4) { self.act("edit") } else if is(Key::F5) { self.act("reload") } else if is(Key::F7) { self.act("mkdir") }
         else if is(Key::F8) || is(Key::Delete) { self.act(if shift || self.ui.get_trash() { "delete" } else { "trash" }) }
-        else if is(Key::Escape) { self.press(p, -1, false, false); self.say("", false) }
-        else if text == " " && self.s.borrow().typed.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) { let at = self.s.borrow().panes[p].at; self.press(p, at as i32, true, false) }
+        else if is(Key::Escape) { self.press(-1, false, false); self.say("", false) }
+        else if text == " " && self.s.borrow().typed.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) { let at = self.s.borrow().pane.at; self.press(at as i32, true, false) }
         else if text.chars().all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)) && !text.is_empty() {
             // Typing goes to the next name that starts that way.
             let hit = {
@@ -480,46 +467,43 @@ impl Ctx {
                 if s.typed.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) { s.typed.0.clear() }
                 s.typed.0 += &text.to_lowercase();
                 s.typed.1 = Some(Instant::now());
-                let (want, f) = (&s.typed.0, &s.panes[p]);
+                let (want, f) = (&s.typed.0, &s.pane);
                 let from = f.at + (want.chars().count() == 1) as usize;
                 (0..f.items.len()).map(|k| (from + k) % f.items.len()).find(|k| !f.items[*k].up && f.items[*k].name.to_lowercase().starts_with(want.as_str()))
             };
-            if let Some(i) = hit { self.to(p, i, false) }
+            if let Some(i) = hit { self.to(i, false) }
         } else { return false }
         true
     }
-    fn to(&self, p: usize, i: usize, shift: bool) {
-        if shift { self.press(p, i as i32, false, true) } else { self.s.borrow_mut().panes[p].only(i); self.paint(p) }
-        self.ui.invoke_reveal(p as i32, i as i32);
+    fn to(&self, i: usize, shift: bool) {
+        if shift { self.press(i as i32, false, true) } else { self.s.borrow_mut().pane.only(i); self.paint() }
+        self.ui.invoke_reveal(i as i32);
     }
-    fn take(&self, p: usize, i: i32, copy: bool) {
+    fn take(&self, i: i32, copy: bool) {
         let items = self.chosen();
-        let to = { let s = self.s.borrow(); let f = &s.panes[p]; if i < 0 { f.dir().to_path_buf() } else { let Some(x) = f.items.get(i as usize) else { return }; x.path.clone() } };
+        let to = { let s = self.s.borrow(); let f = &s.pane; if i < 0 { f.dir().to_path_buf() } else { let Some(x) = f.items.get(i as usize) else { return }; x.path.clone() } };
         if items.contains(&to) || (!copy && items.iter().all(|x| x.parent() == Some(&to))) { return }
         self.put(items, to, !copy);
     }
     fn place(&self, i: usize) {
-        let p = self.here();
         let (to, node) = { let s = self.s.borrow(); let first = s.places.len() - s.drives.len(); (s.places[i].clone(), i.checked_sub(first).map(|k| s.drives[k].node.clone())) };
         if to == ops::trash_dir() { let _ = std::fs::create_dir_all(&to); }
-        if !to.as_os_str().is_empty() { return self.go(p, to, None) }
+        if !to.as_os_str().is_empty() { return self.go(to, None) }
         let Some(node) = node else { return };
         let n = node.clone();
-        self.job(move |_, tell| { tell("Connecting the drive…".into()); drive("mount", &n) }, move |c| { c.find_drives(); let m = c.s.borrow().drives.iter().find(|d| d.node == node).and_then(|d| d.mount.clone()); if let Some(m) = m { c.go(p, m, None) } });
+        self.job(move |_, tell| { tell("Connecting the drive…".into()); drive("mount", &n) }, move |c| { c.find_drives(); let m = c.s.borrow().drives.iter().find(|d| d.node == node).and_then(|d| d.mount.clone()); if let Some(m) = m { c.go(m, None) } });
     }
     fn eject(&self, i: usize) {
         let (node, mount) = { let s = self.s.borrow(); let d = &s.drives[i - (s.places.len() - s.drives.len())]; (d.node.clone(), d.mount.clone().unwrap_or_default()) };
         // A pane that shows the drive would keep it busy.
-        for p in 0..2 { if self.s.borrow().panes[p].dir().starts_with(&mount) { self.go(p, ops::home(), None) } }
+        if self.s.borrow().pane.dir().starts_with(&mount) { self.go(ops::home(), None) }
         self.job(move |_, tell| { tell("Finishing the last writes…".into()); drive("unmount", &node) }, |c| c.find_drives());
     }
     fn find_drives(&self) { let d = ops::drives(); self.s.borrow_mut().drives = d; self.places() }
     /// Once a second: has a folder on screen or the list of drives changed?
     fn tick(&self) {
-        for p in 0..2 {
-            let old = { let s = self.s.borrow(); let f = &s.panes[p]; f.dir().metadata().and_then(|m| m.modified()).ok() != f.seen };
-            if old { self.load(p, None) }
-        }
+        let old = { let s = self.s.borrow(); let f = &s.pane; f.dir().metadata().and_then(|m| m.modified()).ok() != f.seen };
+        if old { self.load(None) }
         let now = ["/proc/self/mounts", "/proc/partitions"].map(|f| std::fs::read_to_string(f).unwrap_or_default()).concat();
         if now != self.s.borrow().drives_seen { self.s.borrow_mut().drives_seen = now; self.find_drives() }
     }
@@ -535,9 +519,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut args = std::env::args_os().skip(1).map(|a| { let s = a.to_string_lossy(); let p = s.strip_prefix("file://").map_or(PathBuf::from(&a), |u| ops::decode(&u[u.find('/').unwrap_or(0)..])); p.canonicalize().unwrap_or(p) });
     let first = args.next().unwrap_or_else(ops::home);
     // "Show in folder" hands over a file: open its folder with the file selected.
-    let (left, find) = if first.is_dir() { (first, None) } else { (first.parent().filter(|d| d.is_dir()).map_or_else(ops::home, Path::to_path_buf), Some(first)) };
-    let right = args.next().filter(|d| d.is_dir()).unwrap_or_else(|| user_dir("Desktop"));
-    let right = if right.is_dir() { right } else { ops::home() };
+    let (dir, find) = if first.is_dir() { (first, None) } else { (first.parent().filter(|d| d.is_dir()).map_or_else(ops::home, Path::to_path_buf), Some(first)) };
 
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-files")?;
@@ -548,35 +530,34 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut d = DataTransfer::default();
     d.set_user_data(Rc::new(()));
     ui.set_data(d);
-    let s = State { panes: [Files::new(left), Files::new(right)], hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
+    let s = State { pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
     let ctx = Rc::new(Ctx { ui, s: RefCell::new(s), stop: Default::default() });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body } else { Default::default() }) }} }
     on!(on_act, |c, a| c.act(&a));
     on!(on_key, |c, t, ctrl, shift| c.key(&t, ctrl, shift));
-    on!(on_tab, |c, p, i| c.tab(p as usize, i));
-    on!(on_close_tab, |c, p, i| c.close_tab(p as usize, i as usize));
-    on!(on_crumb, |c, p, i| { let to = { let s = c.s.borrow(); let d = s.panes[p as usize].dir(); let n = d.ancestors().count().min(4); d.ancestors().nth(n - 1 - i as usize).map(Path::to_path_buf) }; c.focus(p as usize); if let Some(to) = to { c.go(p as usize, to, None) } });
-    on!(on_sort, |c, p, k| { { let mut s = c.s.borrow_mut(); let f = &mut s.panes[p as usize]; let k = [Sort::Name, Sort::Ending, Sort::Size, Sort::Date][k as usize]; f.down = f.sort == k && !f.down; f.sort = k; } c.load(p as usize, None) });
-    on!(on_press, |c, p, i, ctrl, shift| c.press(p as usize, i, ctrl, shift));
-    on!(on_click, |c, p, i, ctrl, shift| c.click(p as usize, i as usize, ctrl, shift));
-    on!(on_open, |c, p, i| c.open(p as usize, i as usize));
-    on!(on_take, |c, p, i, copy| c.take(p as usize, i, copy));
+    on!(on_tab, |c, i| c.tab(i));
+    on!(on_close_tab, |c, i| c.close_tab(i as usize));
+    on!(on_crumb, |c, i| { let to = { let s = c.s.borrow(); let d = s.pane.dir(); let n = d.ancestors().count().min(4); d.ancestors().nth(n - 1 - i as usize).map(Path::to_path_buf) }; if let Some(to) = to { c.go(to, None) } });
+    on!(on_sort, |c, k| { { let mut s = c.s.borrow_mut(); let f = &mut s.pane; let k = [Sort::Name, Sort::Ending, Sort::Size, Sort::Date][k as usize]; f.down = f.sort == k && !f.down; f.sort = k; } c.load(None) });
+    on!(on_press, |c, i, ctrl, shift| c.press(i, ctrl, shift));
+    on!(on_click, |c, i, ctrl, shift| c.click(i as usize, ctrl, shift));
+    on!(on_open, |c, i| c.open(i as usize));
+    on!(on_take, |c, i, copy| c.take(i, copy));
     on!(on_place, |c, i| c.place(i as usize));
     on!(on_eject, |c, i| c.eject(i as usize));
-    on!(on_filter, |c, t| { let p = c.here(); c.s.borrow_mut().panes[p].filter = t.into(); c.load(p, None) });
+    on!(on_filter, |c, t| { c.s.borrow_mut().pane.filter = t.into(); c.load(None) });
     on!(on_run, |c, t| c.run(&t));
     on!(on_open_with, |c, i| { let a = c.s.borrow().apps.get(i as usize).cloned(); if let Some(a) = a { start(Command::new("gio").arg("launch").arg(a).args(c.chosen())) } });
-    on!(on_label, |c, l| { let r: Res = c.chosen().iter().try_for_each(|p| ops::set_label(p, l as usize)); c.load(c.here(), None); if let Err(e) = r { c.say(&e, true) } });
+    on!(on_label, |c, l| { let r: Res = c.chosen().iter().try_for_each(|p| ops::set_label(p, l as usize)); c.load(None); if let Err(e) = r { c.say(&e, true) } });
     on!(on_answer, |c, i, t| c.answer(i, &t));
     let w = Rc::downgrade(&ctx);
     ui.window().on_close_requested(move || match w.upgrade() {
         Some(c) if c.ui.get_busy() => { c.act("close"); slint::CloseRequestResponse::KeepWindowShown }
         _ => slint::CloseRequestResponse::HideWindow,
     });
-    ctx.load(1, None);
-    ctx.load(0, find.as_deref());
+    ctx.load(find.as_deref());
     ctx.tick();
     let (timer, w) = (slint::Timer::default(), Rc::downgrade(&ctx));
     timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || if let Some(c) = w.upgrade() { c.tick() });

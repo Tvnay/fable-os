@@ -1,6 +1,6 @@
 {
     "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/master/doc/json_schema.json",
-    "logo": { "type": "file", "source": "fable", "color": { "1": "38;2;255;255;255", "2": "38;2;255;222;105", "3": "38;2;224;164;40" }, "padding": { "left": 2, "right": 4 } },
+    "logo": { "type": "file", "source": "fable", "color": { "1": "38;2;255;255;255", "2": "38;2;255;244;206", "3": "38;2;255;226;130", "4": "38;2;246;198;74", "5": "38;2;224;164;40" }, "padding": { "left": 2, "right": 4 } },
     "display": { "color": { "keys": "38;2;240;185;60", "title": "38;2;255;255;255" } },
     "modules": [
         "title", "separator",

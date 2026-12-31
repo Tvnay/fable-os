@@ -1,6 +1,7 @@
 [General]
 Description=Fable Gold
-Opacity=1
+Opacity=0.72
+Blur=true
 
 [Background]
 Color=20,17,11

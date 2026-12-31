@@ -3,8 +3,10 @@ use smithay_client_toolkit::reexports::calloop::channel::Sender;
 use std::{
     collections::HashMap,
     fs,
+    io::{BufRead, BufReader},
+    os::unix::process::CommandExt,
     path::PathBuf,
-    process::Command,
+    process::{Command, Stdio},
     sync::{OnceLock, mpsc},
     thread::Thread,
     time::Duration,
@@ -47,6 +49,15 @@ pub struct Note {
     pub action: bool,
 }
 
+/// Which apps use the speakers and the microphone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    /// Program and name of the app that listens, and whether it also plays sound, as a call does.
+    pub call: Option<(String, String, bool)>,
+    /// Program and name of an app that plays.
+    pub playing: Option<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Weather {
     pub place: String,
@@ -56,6 +67,7 @@ pub struct Weather {
 pub enum Msg {
     Status(Status),
     Media(Option<Media>),
+    Sound(Sound),
     Note(Note),
     NoteGone(u32),
     Weather(Weather),
@@ -269,6 +281,67 @@ fn watch_media(c: Connection, tx: Sender<Msg>) {
     }
 }
 
+fn sound(plays: &str, listens: &str) -> Sound {
+    let apps = |json: &str| -> Vec<(String, String)> {
+        let list: Vec<serde_json::Value> = serde_json::from_str(json).unwrap_or_default();
+        list.iter()
+            .filter(|s| s["corked"] != true)
+            .filter_map(|s| {
+                let text = |k: &str| s["properties"][k].as_str().unwrap_or("").to_owned();
+                // Volume meters and screen recorders listen to the speakers, not to the microphone.
+                let meter = text("stream.monitor") == "true" || text("stream.capture.sink") == "true" || text("media.name").to_lowercase().contains("peak detect");
+                let event = text("media.role") == "event";
+                let name = [text("application.name"), text("node.name")].into_iter().find(|n| !n.is_empty())?;
+                (!meter && !event).then(|| (text("application.process.binary"), name))
+            })
+            .collect()
+    };
+    let (plays, listens) = (apps(plays), apps(listens));
+    let call = listens.into_iter().map(|(app, name)| (plays.iter().any(|p| p.0 == app), app, name)).max_by_key(|c| c.0);
+    Sound { call: call.map(|(both, app, name)| (app, name, both)), playing: plays.into_iter().next() }
+}
+
+fn watch_sound(tx: Sender<Msg>) {
+    let (ping, pings) = mpsc::channel();
+    std::thread::spawn(move || {
+        loop {
+            let mut c = Command::new("pactl");
+            c.arg("subscribe").env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            // It ends together with the shell.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                })
+            };
+            if let Ok(mut c) = c.spawn() {
+                for l in c.stdout.take().into_iter().flat_map(|o| BufReader::new(o).lines()).map_while(Result::ok) {
+                    if (l.contains("sink-input") || l.contains("source-output")) && ping.send(()).is_err() {
+                        return;
+                    }
+                }
+                let _ = c.wait();
+            }
+            // The sound system was started again.
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = ping.send(());
+        }
+    });
+    let mut last = Sound::default();
+    loop {
+        let now = sound(&out("pactl -f json list sink-inputs"), &out("pactl -f json list source-outputs"));
+        if now != last {
+            let _ = tx.send(Msg::Sound(now.clone()));
+            last = now;
+        }
+        if pings.recv().is_err() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+        pings.try_iter().for_each(drop);
+    }
+}
+
 /// The city: `~/.config/fable-os/weather` (name, latitude, longitude on three lines), or the one set in the Plasma version.
 fn city() -> Option<[String; 3]> {
     let dir = crate::apps::config();
@@ -334,6 +407,8 @@ pub fn start(tx: Sender<Msg>) -> mpsc::Sender<Do> {
         std::thread::spawn(move || watch_media(c, tx));
     }
     let t = tx.clone();
+    std::thread::spawn(move || watch_sound(t));
+    let t = tx.clone();
     let _ = WEATHER.set(std::thread::spawn(move || watch_weather(t)).thread().clone());
     std::thread::spawn(move || worker(rx, tx, session));
     to
@@ -348,6 +423,17 @@ mod tests {
         assert_eq!(volume("Volume: 0.54"), (0.54, false));
         assert_eq!(volume("Volume: 0.10 [MUTED]"), (0.1, true));
         assert_eq!(volume(""), (0., false));
+    }
+    #[test]
+    fn hears_calls() {
+        let s = |app: &str, more: &str| format!(r#"{{"index":1,"corked":false,"properties":{{"application.name":"{app} name","application.process.binary":"{app}"{more}}}}}"#);
+        let list = |v: &[String]| format!("[{}]", v.join(","));
+        let (chat, song) = (s("chat", ""), s("song", ""));
+        let call = sound(&list(&[song.clone(), chat.clone()]), &list(&[s("rec", ""), chat]));
+        assert_eq!(call.call, Some(("chat".into(), "chat name".into(), true)));
+        assert_eq!(call.playing, Some(("song".into(), "song name".into())));
+        assert_eq!(sound("[]", &list(&[s("meter", r#","stream.monitor":"true""#)])), Sound::default());
+        assert_eq!(sound(&list(&[song.replace("false", "true")]), "no"), Sound::default());
     }
     #[test]
     fn cleans_notifications() {

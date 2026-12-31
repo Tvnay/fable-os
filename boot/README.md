@@ -4,7 +4,7 @@
 | --- | --- |
 | ![Boot menu](../docs/boot-menu.png) | ![Loading screen](../docs/boot-splash.gif) |
 
-GRUB and Plymouth are existing programs, not Rust; everything you see in them is Fable's. The trident of the loading screen materialises from the bottom up in about four seconds. The screen also asks for the password of an encrypted disk.
+GRUB and Plymouth are existing programs, not Rust; everything you see in them is Fable's. The trident of the loading screen is the progress bar: on pure black it lights up from the bottom as the system starts. The screen also asks for the password of an encrypted disk.
 
 The package `fable-boot` installs both but switches nothing on.
 

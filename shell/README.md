@@ -2,11 +2,12 @@
 
 ![The Fable OS session](../docs/session.png)
 
-Everything on the screen that is not a window: bar, dock, Dynamic Island, Start menu, control centre, menus, widgets, wallpaper and notifications. About 3,700 lines of Rust, without a GUI toolkit: every panel is an SVG drawn with [resvg](https://github.com/linebender/resvg) and shown through the layer-shell protocol. The glass itself comes from the [window manager](../wm/).
+Everything on the screen that is not a window: bar, dock, Dynamic Island, Start menu, control centre, menus, widgets, wallpaper and notifications. About 4,500 lines of Rust, without a GUI toolkit: every panel is an SVG drawn with [resvg](https://github.com/linebender/resvg) and shown through the layer-shell protocol. The glass itself comes from the [window manager](../wm/).
 
 | | |
 | --- | --- |
-| **Dynamic Island** | Shows music, notifications, volume, brightness, charging and power mode. Click it for music controls, or for the time and battery when nothing plays. |
+| **Dynamic Island** | Shows charging, calls, a timer, music, notifications, volume, brightness and power mode. Any program that uses the microphone counts as a call. Click it for music controls or to start a timer. Its glass, darkness and wave are in Fable Settings. The wave is drawn, it does not follow the pitch of the music. |
+| **Widgets** | Drag them where you want them; they stay there. Fable Settings puts them back. |
 | **Control centre** | Separate pieces of clear glass. Power modes: Power saver, Balanced, Plus Ultra. |
 | **Dock** | Left click opens, switches or minimises; middle click opens another window; right click pins and closes. It slides away under a maximised window and comes back at the bottom edge. |
 | **Start menu** | Super key, or the first dock icon. Type to search, right click to pin. |
@@ -19,7 +20,11 @@ In `~/.config/fable-os/`: `dock`, `start` and `recent` (one app per line), `them
 
 ## Commands
 
-`fable-shell` starts it. With a word it talks to the running one, which is how the keyboard shortcuts work: `start`, `centre`, `menu`, `switch`, `lock`, `screenshot`, `volume-up`, `volume-down`, `mute`, `bright-up`, `bright-down`, `play`, `next`, `previous`, `wallpaper FILE`, `reload` (read the files above again).
+`fable-shell` starts it. With a word it talks to the running one, which is how the keyboard shortcuts work: `start`, `centre`, `menu`, `switch`, `lock`, `screenshot`, `volume-up`, `volume-down`, `mute`, `bright-up`, `bright-down`, `play`, `next`, `previous`, `wallpaper FILE`, `timer MINUTES`, `reload` (read the files above again).
+
+## Welcome
+
+After login `fable-welcome` writes “fable” in clear glass over your wallpaper, then the desktop appears. Fable Settings › Animations switches it off.
 
 ## Lock screen
 
@@ -30,6 +35,15 @@ In `~/.config/fable-os/`: `dock`, `start` and `recent` (one app per line), `them
 - The password is checked by the system, the same way as at login (`/etc/pam.d/fable-lock`). Arch blocks an account for ten minutes after three wrong passwords; the lock screen says so.
 - The password stays in memory that is never swapped to disk and cannot be read by the user's other programs, and is wiped after the check.
 - Your picture comes from `~/.face` or from the system's account settings.
+
+## Login page
+
+`fable-lock login` is the same page as a login screen, for [greetd](https://sr.ht/~kennylevinsen/greetd/). The package `fable-login` sets it up but switches nothing on. It is tested against a stand-in for greetd only, so try it first on a computer where you can also log in another way:
+
+    systemctl status display-manager            # note the name of the login screen you have now
+    sudo systemctl enable --force greetd        # and `sudo systemctl enable --force OLD-NAME` to go back
+
+It always starts Fable OS, and shows the standard Fable wallpaper, because it cannot read your files before you log in.
 
 ## Power modes
 

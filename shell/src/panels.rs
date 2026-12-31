@@ -1,13 +1,16 @@
 //! What each panel looks like and what can be clicked in it. No Wayland in here.
 use crate::{
     apps::{App, Apps},
-    draw::{Art, At, Look, Painter, Rect, Scene},
-    sys::{Media, Mode, Note, Now, Status, Weather},
+    draw::{Art, At, Look, Painter, Rect, Scene, Wave},
+    sys::{Media, Mode, Note, Now, Sound, Status, Weather},
 };
-use std::{fmt::Write, time::Instant};
+use std::{
+    fmt::Write,
+    time::{Duration, Instant},
+};
 
 pub const BAR: f32 = 28.;
-pub const ISLAND: (f32, f32) = (400., 160.);
+pub const ISLAND: (f32, f32) = (400., 200.);
 /// Room above and beside the dock for grown icons and names.
 pub const DOCK_TOP: f32 = 46.;
 pub const DOCK_SIDE: f32 = 40.;
@@ -19,6 +22,11 @@ pub const PANE: f32 = 22.;
 pub const MENU_WIDTH: f32 = 214.;
 const GAP: f32 = 11.;
 const GOLD: &str = "#f5c84c";
+const GREEN: &str = "#32d74b";
+const ORANGE: &str = "#ff9f0a";
+/// Minutes a click on the island can start a timer with.
+const TIMES: [u32; 4] = [1, 5, 10, 30];
+pub const WIDGETS: [Kind; 3] = [Kind::Clock, Kind::Calendar, Kind::Weather];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -61,6 +69,8 @@ pub enum Act {
     Player(&'static str),
     Power(&'static str),
     NoteClicked,
+    /// Starts a timer or adds this many minutes to it; 0 stops it.
+    Timer(u32),
 }
 
 pub struct Win {
@@ -84,6 +94,50 @@ pub enum Flash {
     Power(u8, bool),
     Mode(Mode),
     Note(Note),
+    TimeUp,
+}
+
+/// How the user wants the island, from the files that Fable Settings writes.
+#[derive(Clone, PartialEq)]
+pub struct Style {
+    /// "" is plain, "clear" bends what is behind it, "frosted" blurs it.
+    pub glass: &'static str,
+    /// How black it is, 0..1.
+    pub dark: f32,
+    /// What moves while sound plays: "wave", "bars" or "off".
+    pub wave: &'static str,
+    pub charging: bool,
+    pub calls: bool,
+}
+impl Style {
+    pub fn load() -> Self {
+        let get = crate::apps::setting;
+        let one_of = |name: &str, all: &[&'static str]| all.iter().find(|a| **a == get(name)).copied().unwrap_or(all[0]);
+        Style {
+            glass: one_of("island-glass", &["", "clear", "frosted"]),
+            dark: get("island-opacity").parse::<f32>().ok().filter(|n| n.is_finite()).map_or(1., |n| (n / 100.).clamp(0., 1.)),
+            wave: one_of("island-wave", &["wave", "bars", "off"]),
+            charging: get("island-charging") != "off",
+            calls: get("island-calls") != "off",
+        }
+    }
+}
+
+/// What the small island shows.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Live {
+    Call,
+    Media,
+    Timer,
+    Sound,
+    Charging,
+    Nothing,
+}
+
+/// "4:59", "1:02:03"
+fn count(d: Duration) -> String {
+    let s = d.as_secs();
+    if s < 3600 { format!("{}:{:02}", s / 60, s % 60) } else { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) }
 }
 
 pub struct Ui {
@@ -93,6 +147,14 @@ pub struct Ui {
     pub media: Option<Media>,
     pub weather: Weather,
     pub power: Option<(u8, bool)>,
+    pub sound: Sound,
+    /// When the call began.
+    pub since: Instant,
+    /// When the timer rings.
+    pub timer: Option<Instant>,
+    pub style: Style,
+    /// Widgets that the user moved.
+    pub places: Vec<(Kind, (f32, f32))>,
     pub wins: Vec<Win>,
     pub screen: (f32, f32),
     pub query: String,
@@ -160,6 +222,31 @@ impl Ui {
         (self.screen.1 * 0.152).round().max(132.)
     }
 
+    /// Where a widget is on the screen.
+    pub fn widget_rect(&self, kind: Kind) -> Rect {
+        let ((w, h), u) = (self.screen, self.widget());
+        let g = u * 0.08;
+        let (x, y) = match kind {
+            Kind::Clock => (g, BAR + g),
+            Kind::Calendar => (2. * g + u, BAR + g),
+            _ => (g, BAR + 2. * g + u),
+        };
+        let ww = if kind == Kind::Calendar { u * 1.1 } else { u };
+        let (x, y) = self.places.iter().find(|p| p.0 == kind).map_or((x, y), |p| p.1);
+        Rect(x.min(w - ww).max(0.), y.min(h - u).max(BAR), ww, u)
+    }
+    /// The places as lines like "Clock 12 40".
+    pub fn read_places(text: &str) -> Vec<(Kind, (f32, f32))> {
+        text.lines()
+            .filter_map(|l| {
+                let mut w = l.split_whitespace();
+                let (name, x, y) = (w.next()?, w.next()?.parse::<f32>().ok()?, w.next()?.parse::<f32>().ok()?);
+                let kind = WIDGETS.into_iter().find(|k| format!("{k:?}") == name)?;
+                (x.is_finite() && y.is_finite()).then_some((kind, (x, y)))
+            })
+            .collect()
+    }
+
     fn app_art(&mut self, icon: &str, x: f32, y: f32, size: f32, alpha: f32) -> Option<Art> {
         let (path, look) = self.apps.icon(icon).or_else(|| self.apps.icon("application-x-executable"))?;
         Some(Art { path, look, x, y, size, alpha })
@@ -206,8 +293,7 @@ impl Ui {
 
     fn calendar(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
         let now = Now::get();
-        let g = self.widget();
-        let ink = self.ink(Rect(g * 1.16, BAR + g * 0.08, w, h));
+        let ink = self.ink(self.widget_rect(Kind::Calendar));
         let m = h * 0.09;
         s.text(At::Left, m + 3., m + h * 0.085, h * 0.082, 700, if ink == "#ffffff" { "#ffb4ad" } else { "#b3190f" }, 1., &now.format(c"%B").to_uppercase());
         // shortcut: weeks start on Sunday, read the locale's first weekday when Fable Settings has a language page.
@@ -228,8 +314,7 @@ impl Ui {
     }
 
     fn weather(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
-        let g = self.widget();
-        let (ink, m) = (self.ink(Rect(g * 0.08, BAR + g * 1.16, w, h)), h * 0.1);
+        let (ink, m) = (self.ink(self.widget_rect(Kind::Weather)), h * 0.1);
         let place = self.weather.place.clone();
         s.text(At::Left, m, m + h * 0.08, h * 0.085, 600, ink, 1., &self.paint.fit(&place, h * 0.085, 600, w - 2. * m));
         let Some((t, code, day, hi, lo)) = self.weather.now else {
@@ -326,15 +411,41 @@ impl Ui {
         }
     }
 
+    pub fn live(&self) -> Live {
+        if self.style.calls && self.sound.call.is_some() {
+            Live::Call
+        } else if self.media.as_ref().is_some_and(|m| m.playing) {
+            Live::Media
+        } else if self.timer.is_some() {
+            Live::Timer
+        } else if self.sound.playing.is_some() {
+            Live::Sound
+        } else if self.style.charging && self.power.is_some_and(|p| p.1) {
+            Live::Charging
+        } else {
+            Live::Nothing
+        }
+    }
+    /// Another app covers the whole screen.
+    pub fn covered(&self) -> bool {
+        self.wins.iter().any(|w| w.fullscreen && w.active)
+    }
     /// The size the island is heading for.
     pub fn island_goal(&self) -> (f32, f32) {
         match &self.flash {
             Some((Flash::Note(_), _)) => (360., 66.),
             Some(_) => (236., 34.),
-            None if self.big && self.media.is_some() => (350., 140.),
-            None if self.big => (290., 92.),
-            None if self.media.as_ref().is_some_and(|m| m.playing) => (232., 22.),
-            None => (104., 22.),
+            None if self.big && self.media.is_some() => (350., 192.),
+            None if self.big => (290., 128.),
+            None => (
+                match self.live() {
+                    Live::Call => 200.,
+                    Live::Media => 256.,
+                    Live::Sound => 200.,
+                    Live::Timer | Live::Charging | Live::Nothing => 104.,
+                },
+                22.,
+            ),
         }
     }
     pub fn island_rect(&self) -> Rect {
@@ -342,10 +453,21 @@ impl Ui {
     }
 
     fn island(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
-        let r = self.island_rect();
+        let mut r = self.island_rect();
         let goal = self.island_goal();
+        if self.style.glass == "frosted" && self.covered() {
+            // Frosted glass is above everything, but a film has the screen for itself.
+            return s.panes.push(Rect(0., 0., 0., 0.));
+        }
+        if !self.style.glass.is_empty() {
+            r = Rect(r.0.round(), r.1, r.2.round(), r.3.round());
+            s.panes.push(r);
+        }
         let Rect(_, y, w, h) = r;
-        s.rect(r, (h / 2.).min(30.), "#000000", 1.);
+        s.rect(r, (h / 2.).min(30.), "#000000", self.style.dark);
+        if self.style.dark < 0.6 {
+            s.halo = Some(("#000000", 0.45));
+        }
         // Words appear once the shape has nearly arrived.
         let far = ((goal.0 - w).abs() / 60.).max((goal.1 - h).abs() / 24.);
         let a = (1. - far).clamp(0., 1.);
@@ -371,7 +493,7 @@ impl Ui {
                 s.hits = vec![(r, Act::NoteClicked)];
             }
             Some((Flash::Power(p, charging), _)) => {
-                let (color, say) = if charging { ("#32d74b", "Charging") } else if p <= 20 { ("#ff453a", "Low battery") } else { ("#ffffff", "On battery") };
+                let (color, say) = if charging { (GREEN, "Charging") } else if p <= 20 { ("#ff453a", "Low battery") } else { ("#ffffff", "On battery") };
                 s.glyph("bolt", x + 14., y + 8.5, 17., color, a);
                 s.text(At::Left, x + 40., y + 21.7, 13., 600, "#ffffff", a, say);
                 s.text(At::Right, x + goal.0 - 16., y + 21.7, 13., 700, color, a, &format!("{p}%"));
@@ -382,6 +504,10 @@ impl Ui {
                 s.text(At::Left, x + 42., y + 21.7, 13., 600, "#ffffff", a, m.name());
                 s.text(At::Right, x + goal.0 - 16., y + 21.7, 12., 600, color, a, "On");
             }
+            Some((Flash::TimeUp, _)) => {
+                s.glyph("timer", x + 14., y + 8.5, 17., ORANGE, a);
+                s.text(At::Left, x + 40., y + 21.7, 13., 600, "#ffffff", a, "Time is up");
+            }
             Some((f, _)) => {
                 let sound = matches!(f, Flash::Volume);
                 let (icon, v) = if !sound { ("sun", self.sys.bright.unwrap_or(0.)) } else if self.sys.muted { ("mute", 0.) } else { ("speaker", self.sys.volume) };
@@ -390,39 +516,105 @@ impl Ui {
                 s.rect(Rect(x + 44., y + 14.5, 146. * v.clamp(0., 1.), 5.), 2.5, "#ffffff", a);
                 s.text(At::Right, x + goal.0 - 13., y + 21., 11., 600, "#ffffff", a, &format!("{}", (v * 100.).round()));
             }
-            None => {
-                let media = self.media.clone().filter(|m| m.playing || self.big);
-                match media {
-                    Some(m) if self.big => self.island_player(s, &m, x, y, goal, a, ptr),
-                    Some(m) => {
-                        match m.cover {
-                            Some(path) => s.art.push(Art { path, look: Look::Cover, x: x + 5., y: y + 3., size: 16., alpha: a }),
-                            None => s.glyph("play", x + 7., y + 5., 12., GOLD, a),
-                        }
-                        s.text(At::Left, x + 28., y + 15.2, 11.5, 600, "#ffffff", a, &self.paint.fit(&m.title, 11.5, 600, goal.0 - 62.));
-                        self.beat(s, x + goal.0 - 26., y + 11., a);
-                    }
-                    None if self.big => {
+            None if self.big => {
+                match self.media.clone() {
+                    Some(m) => self.island_player(s, &m, x, y, goal, a, ptr),
+                    None => {
                         let now = Now::get();
                         s.text(At::Left, x + 24., y + 45., 32., 700, "#ffffff", a, &now.clock());
-                        s.text(At::Left, x + 25., y + 68., 13., 500, "#d0d0d6", a, &now.format(c"%A, %-d %B"));
+                        let (say, color) = match self.sound.call.clone().filter(|_| self.style.calls) {
+                            Some((app, name, talk)) => (format!("{} {}", if talk { "Call in" } else { "Microphone on in" }, self.app_name(&app, &name)), GREEN),
+                            None => (now.format(c"%A, %-d %B"), "#d0d0d6"),
+                        };
+                        s.text(At::Left, x + 25., y + 68., 13., 500, color, a, &self.paint.fit(&say, 13., 500, 180.));
                         if let Some((p, charging)) = self.power {
-                            s.text(At::Right, x + goal.0 - 24., y + 45., 20., 700, if charging { "#32d74b" } else { "#ffffff" }, a, &format!("{p}%"));
+                            s.text(At::Right, x + goal.0 - 24., y + 45., 20., 700, if charging { GREEN } else { "#ffffff" }, a, &format!("{p}%"));
                             s.text(At::Right, x + goal.0 - 24., y + 68., 12., 500, "#d0d0d6", a, if charging { "Charging" } else { "Battery" });
                         }
                     }
-                    None => {}
                 }
+                self.island_timer(s, x, y + goal.1 - 44., goal.0, a, ptr);
             }
+            None => self.island_small(s, x, y, goal.0, a),
         }
     }
 
-    /// Moving bars while music plays.
-    fn beat(&self, s: &mut Scene<Act>, x: f32, mid: f32, a: f32) {
-        let t = self.started.elapsed().as_secs_f32();
-        for i in 0..4 {
-            let h = 4. + 8. * (t * (5.1 + i as f32 * 1.7) + i as f32 * 2.1).sin().abs();
-            s.rect(Rect(x + i as f32 * 4.5, mid - h / 2., 2.5, h), 1.25, GOLD, a);
+    fn app_name(&self, program: &str, name: &str) -> String {
+        self.apps.of_window(program).map_or(name, |a| &a.name).to_owned()
+    }
+
+    fn wave(&self, s: &mut Scene<Act>, at: Rect, alpha: f32) {
+        if self.style.wave != "off" {
+            s.waves.push(Wave { at, alpha, bars: self.style.wave == "bars" });
+        }
+    }
+
+    fn island_small(&mut self, s: &mut Scene<Act>, x: f32, y: f32, w: f32, a: f32) {
+        let left = |s: &mut Scene<Act>, icon: &str, color: &str| s.glyph(icon, x + 8., y + 4., 14., color, a);
+        let right = |s: &mut Scene<Act>, color: &str, say: &str| s.text(At::Right, x + w - 11., y + 15.4, 11.5, 700, color, a, say);
+        let timer = self.timer.map(|t| count(t.saturating_duration_since(Instant::now()) + Duration::from_millis(999)));
+        match self.live() {
+            Live::Call => {
+                let Some((app, name, talk)) = self.sound.call.clone() else { return };
+                left(s, if talk { "phone" } else { "mic" }, GREEN);
+                let name = self.app_name(&app, &name);
+                s.text(At::Left, x + 28., y + 15.2, 11.5, 600, "#ffffff", a, &self.paint.fit(&name, 11.5, 600, w - 84.));
+                right(s, GREEN, &count(self.since.elapsed()));
+            }
+            Live::Media => {
+                let Some(m) = self.media.clone() else { return };
+                match m.cover {
+                    Some(path) => s.art.push(Art { path, look: Look::Cover, x: x + 5., y: y + 3., size: 16., alpha: a }),
+                    None => s.glyph("play", x + 9., y + 5., 12., GOLD, a),
+                }
+                let room = if timer.is_some() || self.style.wave != "off" { 98. } else { 42. };
+                s.text(At::Left, x + 28., y + 15.2, 11.5, 600, "#ffffff", a, &self.paint.fit(&m.title, 11.5, 600, w - room));
+                match timer {
+                    Some(t) => right(s, ORANGE, &t),
+                    None => self.wave(s, Rect(x + w - 62., y + 3., 50., 16.), a),
+                }
+            }
+            Live::Timer => {
+                left(s, "timer", ORANGE);
+                right(s, ORANGE, &timer.unwrap_or_default());
+            }
+            Live::Sound => {
+                let Some((app, name)) = self.sound.playing.clone() else { return };
+                left(s, "speaker", GOLD);
+                let name = self.app_name(&app, &name);
+                s.text(At::Left, x + 28., y + 15.2, 11.5, 600, "#ffffff", a, &self.paint.fit(&name, 11.5, 600, w - 98.));
+                self.wave(s, Rect(x + w - 62., y + 3., 50., 16.), a);
+            }
+            Live::Charging => {
+                left(s, "bolt", GREEN);
+                right(s, GREEN, &format!("{}%", self.power.map_or(0, |p| p.0)));
+            }
+            Live::Nothing => {}
+        }
+    }
+
+    /// The row at the bottom of the open island.
+    fn island_timer(&mut self, s: &mut Scene<Act>, x: f32, y: f32, w: f32, a: f32, ptr: Option<(f32, f32)>) {
+        let left = self.timer.map(|t| count(t.saturating_duration_since(Instant::now()) + Duration::from_millis(999)));
+        s.glyph("timer", x + 22., y + 5., 18., ORANGE, a);
+        let mut end = x + w - 20.;
+        let buttons: Vec<(String, u32)> = match &left {
+            Some(t) => {
+                s.text(At::Left, x + 48., y + 20.5, 17., 700, ORANGE, a, t);
+                vec![("Stop".into(), 0), ("+1 min".into(), 1)]
+            }
+            None => {
+                s.text(At::Left, x + 47., y + 19., 13., 600, "#ffffff", a, "Timer");
+                TIMES.iter().rev().map(|m| (format!("{m} m"), *m)).collect()
+            }
+        };
+        for (say, m) in buttons {
+            let bw = self.paint.width(&say, 12., 600) + 16.;
+            let r = Rect(end - bw, y + 1., bw, 26.);
+            s.rect(r, 13., "#ffffff", if contains(ptr, r) { 0.34 } else { 0.18 } * a);
+            s.text(At::Middle, end - bw / 2., y + 18.3, 12., 600, "#ffffff", a, &say);
+            s.hits.insert(0, (r, Act::Timer(m)));
+            end -= bw + 6.;
         }
     }
 
@@ -438,15 +630,15 @@ impl Ui {
         s.text(At::Left, x + 88., y + 42., 14.5, 700, "#ffffff", a, &self.paint.fit(&m.title, 14.5, 700, 208.));
         s.text(At::Left, x + 88., y + 61., 12.5, 400, "#b8b8be", a, &self.paint.fit(&m.artist, 12.5, 400, 208.));
         if m.playing {
-            self.beat(s, x + goal.0 - 42., y + 45., a);
+            self.wave(s, Rect(x + 20., y + 76., goal.0 - 40., 22.), a);
         }
         for (i, (icon, act)) in [("previous", "Previous"), (if m.playing { "pause" } else { "play" }, if m.playing { "Pause" } else { "Play" }), ("next", "Next")].into_iter().enumerate() {
             let c = x + goal.0 / 2. + (i as f32 - 1.) * 66.;
-            let r = Rect(c - 24., y + 86., 48., 42.);
+            let r = Rect(c - 24., y + 100., 48., 42.);
             if contains(ptr, r) {
-                s.rect(Rect(c - 21., y + 86., 42., 42.), 21., "#ffffff", 0.16 * a);
+                s.rect(Rect(c - 21., y + 100., 42., 42.), 21., "#ffffff", 0.16 * a);
             }
-            s.glyph(icon, c - 13., y + 94., 26., "#ffffff", a);
+            s.glyph(icon, c - 13., y + 108., 26., "#ffffff", a);
             s.hits.insert(0, (r, Act::Player(act)));
         }
     }
@@ -695,3 +887,15 @@ fn clock(s: &mut Scene<Act>, (w, h): (f32, f32)) {
     let _ = write!(s.svg, r##"<circle cx="{}" cy="{}" r="{}" fill="#ff9f0a"/>"##, c.0, c.1, d * 0.03);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_and_places() {
+        assert_eq!([59, 61, 3723].map(|s| count(Duration::from_secs(s))), ["0:59", "1:01", "1:02:03"]);
+        let p = Ui::read_places("Clock 12 40\nDock 1 1\nWeather nan 3\nCalendar 5.5 7\njunk");
+        assert!(p == [(Kind::Clock, (12., 40.)), (Kind::Calendar, (5.5, 7.))]);
+    }
+}

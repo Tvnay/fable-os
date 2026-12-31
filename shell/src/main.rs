@@ -18,7 +18,7 @@ use cosmic_protocols::{
     toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
 };
 use draw::{Painter, Rect};
-use panels::{Act, BAR, CENTRE, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, Win, slider};
+use panels::{Live, Style, Act, BAR, CENTRE, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, WIDGETS, Win, slider};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -78,6 +78,8 @@ struct Panel {
     waiting: Option<Instant>,
     ptr: Option<(f32, f32)>,
     hits: Vec<(Rect, Act)>,
+    /// The island without its wave, and the drawing it came from.
+    still: Option<(String, Vec<u8>)>,
 }
 
 /// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
@@ -87,6 +89,8 @@ struct Top {
     key: u32,
     ext: ExtForeignToplevelHandleV1,
     cosmic: Option<ZcosmicToplevelHandleV1>,
+    /// Its icon in the dock, as the window manager knows it.
+    icon: [i32; 4],
 }
 
 struct Shell {
@@ -114,12 +118,14 @@ struct Shell {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<ThemedPointer>,
     drag: Option<Act>,
+    /// The widget in the user's hand, and what to add to the mouse's place in it.
+    carry: Option<(Kind, (f32, f32))>,
     scrolled: f64,
     /// 0 when the dock is up, 1 when it is out of the way.
     hidden: f32,
     stepped: Instant,
     minute: u32,
-    beating: bool,
+    counting: bool,
     exit: bool,
 }
 
@@ -153,7 +159,7 @@ impl Dispatch2<ZcosmicToplevelHandleV1, Shell> for Key {
         }
         w.active = on(2);
         sh.stepped = Instant::now();
-        sh.dirty(&[Kind::Bar, Kind::Dock]);
+        sh.dirty(&[Kind::Bar, Kind::Dock, Kind::Island]);
     }
 }
 
@@ -228,6 +234,11 @@ fn main() {
             media: None::<Media>,
             weather: Weather::default(),
             power: sys::battery(),
+            sound: Default::default(),
+            since: Instant::now(),
+            timer: None,
+            style: Style::load(),
+            places: Ui::read_places(&apps::setting("widget-places")),
             wins: vec![],
             screen: (1366., 768.),
             query: String::new(),
@@ -257,11 +268,12 @@ fn main() {
         keyboard: None,
         pointer: None,
         drag: None,
+        carry: None,
         scrolled: 0.,
         hidden: 0.,
         stepped: Instant::now(),
         minute: 60,
-        beating: false,
+        counting: false,
         exit: false,
     };
     while !sh.exit {
@@ -284,14 +296,14 @@ impl Shell {
 
     /// Position and size on the screen. Zero means "as wide or high as the screen".
     fn place(&self, kind: Kind) -> (f32, f32, f32, f32) {
-        let ((w, h), u) = (self.ui.screen, self.ui.widget());
-        let g = u * 0.08;
+        let (w, h) = self.ui.screen;
         match kind {
             Kind::Wallpaper | Kind::Outside => (0., 0., 0., 0.),
             Kind::Bar => (0., 0., 0., BAR),
-            Kind::Clock => (g, BAR + g, u, u),
-            Kind::Calendar => (2. * g + u, BAR + g, u * 1.1, u),
-            Kind::Weather => (g, BAR + 2. * g + u, u, u),
+            Kind::Clock | Kind::Calendar | Kind::Weather => {
+                let r = self.ui.widget_rect(kind);
+                (r.0, r.1, r.2, r.3)
+            }
             Kind::Island => ((w - ISLAND.0) / 2., 0., ISLAND.0, ISLAND.1),
             Kind::Dock => {
                 let s = self.ui.slab();
@@ -330,6 +342,7 @@ impl Shell {
             Kind::Wallpaper => Layer::Background,
             Kind::Clock | Kind::Calendar | Kind::Weather => Layer::Bottom,
             // Panels on the top level get clear glass, the ones above it frosted glass.
+            Kind::Island if self.ui.style.glass == "frosted" => Layer::Overlay,
             Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre => Layer::Top,
             Kind::Start | Kind::Menu => Layer::Overlay,
         };
@@ -349,18 +362,17 @@ impl Shell {
         if matches!(kind, Kind::Start | Kind::Centre | Kind::Menu) {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
-        let see_through = matches!(kind, Kind::Wallpaper | Kind::Outside | Kind::Island);
+        let see_through = matches!(kind, Kind::Wallpaper | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
         let glass = self.glass.as_ref().filter(|_| !see_through).map(|g| g.get_background_effect(layer.wl_surface(), &self.qh, Quiet));
         let SurfaceKind::Wlr(wlr) = layer.kind() else { return };
         let corners = self.corners.as_ref().filter(|_| !see_through).map(|c| c.get_corner_radius_layer(wlr, &self.qh, Quiet));
-        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![] };
+        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None };
         self.settle(&p);
         self.panels.push(p);
     }
 
     /// Adds or removes the widgets, whichever the settings and the weather ask for.
     fn show_widgets(&mut self) {
-        const WIDGETS: [Kind; 3] = [Kind::Clock, Kind::Calendar, Kind::Weather];
         if apps::setting("widgets") == "off" {
             return self.panels.retain(|p| !WIDGETS.contains(&p.kind));
         }
@@ -418,6 +430,7 @@ impl Shell {
         let secs = match &f {
             Flash::Note(_) => 5.,
             Flash::Power(..) => 3.,
+            Flash::TimeUp => 8.,
             _ => 1.6,
         };
         let until = Instant::now() + Duration::from_secs_f32(secs);
@@ -449,21 +462,30 @@ impl Shell {
     fn wake_island(&mut self) {
         self.stepped = Instant::now();
         self.dirty(&[Kind::Island]);
-        let playing = self.ui.media.as_ref().is_some_and(|m| m.playing);
-        if playing && !self.beating {
-            self.beating = true;
-            let _ = self.handle.insert_source(Timer::from_duration(Duration::from_millis(140)), |_, _, sh| {
-                let playing = sh.ui.media.as_ref().is_some_and(|m| m.playing);
-                sh.beating = playing;
-                if !playing {
-                    return TimeoutAction::Drop;
-                }
-                if sh.ui.flash.is_none() && !sh.ui.wins.iter().any(|w| w.fullscreen && w.active) {
-                    sh.dirty(&[Kind::Island]);
-                }
-                TimeoutAction::ToDuration(Duration::from_millis(140))
-            });
+        if !self.counting && (self.ui.timer.is_some() || self.ui.live() == Live::Call) {
+            self.counting = true;
+            let _ = self.handle.insert_source(Timer::immediate(), |_, _, sh| sh.count_on());
         }
+    }
+
+    /// Once each second while a timer or a call shows its time.
+    fn count_on(&mut self) -> TimeoutAction {
+        let now = Instant::now();
+        if self.ui.timer.is_some_and(|t| t <= now) {
+            self.ui.timer = None;
+            self.flash(Flash::TimeUp);
+            run("exec pw-play /usr/share/sounds/freedesktop/stereo/alarm-clock-elapsed.oga");
+        }
+        self.dirty(&[Kind::Island]);
+        let next = match self.ui.timer {
+            Some(t) => (t - now).subsec_nanos(),
+            None if self.ui.live() == Live::Call => 1_000_000_000 - self.ui.since.elapsed().subsec_nanos(),
+            None => {
+                self.counting = false;
+                return TimeoutAction::Drop;
+            }
+        };
+        TimeoutAction::ToDuration(Duration::from_nanos(next.max(20_000_000) as u64))
     }
 
     /// Clock and battery. Returns when to look again.
@@ -478,6 +500,7 @@ impl Shell {
             }
             self.ui.power = power;
             self.dirty(&[Kind::Bar]);
+            self.wake_island();
         }
         if now.minute != self.minute {
             self.minute = now.minute;
@@ -498,6 +521,14 @@ impl Shell {
             Msg::Media(m) => {
                 self.ui.media = m;
                 self.dirty(&[Kind::Centre]);
+                self.wake_island();
+            }
+            Msg::Sound(s) => {
+                let app = |s: &sys::Sound| s.call.as_ref().map(|c| c.0.clone());
+                if app(&s) != app(&self.ui.sound) {
+                    self.ui.since = Instant::now();
+                }
+                self.ui.sound = s;
                 self.wake_island();
             }
             Msg::Weather(w) => {
@@ -530,6 +561,7 @@ impl Shell {
                         self.act(Act::Player(method), (0., 0.))
                     }
                     "screenshot" => self.act(Act::Screenshot, (0., 0.)),
+                    "timer" => self.act(Act::Timer(rest.trim().parse().unwrap_or(0)), (0., 0.)),
                     "lock" => run(LOCK),
                     "menu" => self.act(Act::FableMenu, (0., 0.)),
                     // shortcut: goes back and forth between the last two windows, add a list to pick from when that is not enough.
@@ -553,6 +585,18 @@ impl Shell {
                         self.ui.quiet = apps::setting("focus") == "on";
                         self.ui.cell_size = apps::dock_size();
                         self.ui.accent = format!("#{:06x}", theme::current().accent);
+                        self.ui.places = Ui::read_places(&apps::setting("widget-places"));
+                        self.panels.iter().filter(|p| WIDGETS.contains(&p.kind)).for_each(|p| self.settle(p));
+                        let style = Style::load();
+                        if style != self.ui.style {
+                            // Another kind of glass needs another level, so the island is made anew.
+                            self.ui.style = style;
+                            self.panels.retain(|p| p.kind != Kind::Island);
+                            if let Some(o) = self.main.clone() {
+                                self.add(Kind::Island, &o);
+                            }
+                            self.wake_island();
+                        }
                         self.resize_dock();
                         self.dirty(&[Kind::Centre, Kind::Wallpaper]);
                         self.show_widgets();
@@ -732,6 +776,15 @@ impl Shell {
                 self.dirty(&[Kind::Menu, Kind::Start]);
             }
             Act::NoteClicked => self.unflash(true),
+            Act::Timer(0) => {
+                self.ui.timer = None;
+                self.wake_island();
+            }
+            Act::Timer(minutes) => {
+                let more = Duration::from_secs(60 * minutes.min(24 * 60) as u64);
+                self.ui.timer = Some(self.ui.timer.unwrap_or_else(Instant::now) + more);
+                self.wake_island();
+            }
         }
     }
 
@@ -845,9 +898,33 @@ impl Shell {
         let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else {
             return eprintln!("fable-shell: no memory to draw {kind:?}");
         };
-        self.ui.paint.paint(&scene, canvas, w * k, h * k, k as f32);
         p.hits = std::mem::take(&mut scene.hits);
         p.waiting = Some(Instant::now());
+        let drawn = if kind == Kind::Island { format!("{} {:?}", scene.svg, scene.art) } else { String::new() };
+        let same = kind == Kind::Island && p.still.as_ref().is_some_and(|s| s.0 == drawn && s.1.len() == canvas.len());
+        if same {
+            canvas.copy_from_slice(&p.still.as_ref().unwrap().1);
+        } else {
+            self.ui.paint.paint(&scene, canvas, w * k, h * k, k as f32);
+            p.still = (kind == Kind::Island).then(|| (drawn, canvas.to_vec()));
+        }
+        for v in &scene.waves {
+            draw::wave(canvas, w * k, h * k, k as f32, v, self.ui.started.elapsed().as_secs_f32());
+        }
+        // It flows with the frames of the screen, and stands still behind a film.
+        p.dirty |= !scene.waves.is_empty() && !self.ui.covered();
+        if same {
+            let s = p.layer.wl_surface();
+            for v in &scene.waves {
+                let (x, y) = (v.at.0 as i32 - 3, v.at.1 as i32 - 3);
+                s.damage_buffer(x * k as i32, y * k as i32, (v.at.2 as i32 + 7) * k as i32, (v.at.3 as i32 + 7) * k as i32);
+            }
+            s.frame(&self.qh, FrameCallbackData(s.clone()));
+            if let Err(e) = buffer.attach_to(s) {
+                eprintln!("fable-shell: {e}");
+            }
+            return p.layer.commit();
+        }
         if kind == Kind::Wallpaper && Some(&p.output) == self.main.as_ref() {
             self.ui.light = light(canvas, (w * k) as usize, (h * k) as usize);
             shaded = true;
@@ -860,6 +937,7 @@ impl Shell {
             Kind::Start => (34, 0, 0, 0),
             Kind::Centre => (panels::PANE as i32, 0, 0, 0),
             Kind::Menu => (14, 0, 0, 0),
+            Kind::Island => ((self.ui.size.1 / 2.).min(30.) as i32, 0, 0, 0),
             _ => (28, 0, 0, 0),
         };
         let (gw, gh) = (w as i32 - 2 * side, h as i32 - top - below);
@@ -899,6 +977,19 @@ impl Shell {
             eprintln!("fable-shell: {e}");
         }
         p.layer.commit();
+        if kind == Kind::Dock && let Some(m) = &self.manager {
+            // A minimised window is poured into its own icon.
+            for t in &mut self.tops {
+                let app = self.ui.wins.iter().find(|w| w.key == t.key).map(|w| &w.app);
+                let at = p.hits.iter().find(|h| matches!(&h.1, Act::Task(id) if Some(id) == app)).map(|h| h.0);
+                let (Some(r), Some(c)) = (at, &t.cosmic) else { continue };
+                let icon = [r.0 as i32 + 5, r.1 as i32 + 14, r.2 as i32 - 10, r.3 as i32 - 14 - DOCK_GAP as i32];
+                if icon != t.icon {
+                    t.icon = icon;
+                    m.set_rectangle(c, s, icon[0], icon[1], icon[2], icon[3]);
+                }
+            }
+        }
 
         if shaded {
             self.dirty(&[Kind::Calendar, Kind::Weather]);
@@ -988,6 +1079,13 @@ impl PointerHandler for Shell {
                         }
                         self.stepped = Instant::now();
                     }
+                    // While a button is down, the window manager counts from where the widget was at the start.
+                    if let Some((_, from)) = self.carry.filter(|c| c.0 == kind) {
+                        self.ui.places.retain(|p| p.0 != kind);
+                        self.ui.places.push((kind, (from.0 + pos.0, from.1 + pos.1)));
+                        self.settle(&self.panels[i]);
+                        continue;
+                    }
                     let p = &mut self.panels[i];
                     let hover = |q: Option<(f32, f32)>| q.and_then(|q| p.hits.iter().position(|h| h.0.has(q)));
                     // Only the dock follows the mouse; the rest changes when another button is under it.
@@ -1011,6 +1109,12 @@ impl PointerHandler for Shell {
                     let hit = self.panels[i].hits.iter().find(|h| h.0.has(pos)).map(|h| h.1.clone());
                     match (button, hit) {
                         _ if kind == Kind::Outside => self.close(),
+                        (0x110, _) if WIDGETS.contains(&kind) => {
+                            self.carry = Some((kind, (origin.0 - pos.0, origin.1 - pos.1)));
+                            if let Some(p) = &self.pointer {
+                                let _ = p.set_cursor(conn, CursorIcon::Grabbing);
+                            }
+                        }
                         // Between two controls there is nothing to hold on to.
                         (_, None) if kind == Kind::Centre => self.close(),
                         (0x110, Some(a)) => self.act(a, at),
@@ -1020,7 +1124,21 @@ impl PointerHandler for Shell {
                         _ => {}
                     }
                 }
-                PointerEventKind::Release { .. } => self.drag = None,
+                PointerEventKind::Release { .. } => {
+                    self.drag = None;
+                    if self.carry.take().is_some() {
+                        // As it is on the screen, not beside it.
+                        let r = self.ui.widget_rect(kind);
+                        self.ui.places.iter_mut().filter(|p| p.0 == kind).for_each(|p| p.1 = (r.0, r.1));
+                        let lines: Vec<String> = self.ui.places.iter().map(|(k, (x, y))| format!("{k:?} {x:.0} {y:.0}")).collect();
+                        apps::save("widget-places", &lines);
+                        // Its words may need another colour here.
+                        self.dirty(&[kind]);
+                        if let Some(p) = &self.pointer {
+                            let _ = p.set_cursor(conn, CursorIcon::Default);
+                        }
+                    }
+                }
                 PointerEventKind::Axis { vertical, .. } if kind == Kind::Start => {
                     self.scrolled += vertical.absolute;
                     let rows = (self.scrolled / 15.).trunc();
@@ -1083,7 +1201,7 @@ impl ForeignToplevelListHandler for Shell {
         self.count += 1;
         let key = self.count as u32;
         let cosmic = self.info.as_ref().map(|i| i.get_cosmic_toplevel(&ext, qh, Key(key)));
-        self.tops.push(Top { key, ext: ext.clone(), cosmic });
+        self.tops.push(Top { key, ext: ext.clone(), cosmic, icon: [0; 4] });
         self.ui.wins.push(Win { key, app: String::new(), title: String::new(), active: false, minimised: false, covers: false, fullscreen: false, last: self.count, at: Rect(0., 0., 0., 0.) });
         self.windows_changed(&ext);
     }

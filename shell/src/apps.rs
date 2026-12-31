@@ -122,11 +122,11 @@ impl Apps {
         let installed = |ids: &[&str]| ids.iter().filter(|i| a.get(i).is_some()).map(|i| i.to_string()).collect::<Vec<_>>();
         let dock = list("dock").unwrap_or_else(|| {
             let old = fs::read_to_string(config().join("plasma-org.kde.plasma.desktop-appletsrc")).map(|t| plasma_dock(&t)).unwrap_or_default();
-            if old.is_empty() { installed(&["fable-files", "brave-browser", "org.kde.konsole", "fable-store", "fable-settings"]) } else { old }
+            if old.is_empty() { installed(&["fable-files", "brave-browser", "org.kde.konsole", "fable-notes", "fable-store", "fable-settings"]) } else { old }
         });
         let start = list("start").unwrap_or_else(|| {
             let mut s = installed(&[
-                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-store", "fable-settings", "org.kde.konsole", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
+                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-notes", "fable-stickies", "fable-store", "fable-settings", "org.kde.konsole", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
                 "org.mozilla.Thunderbird", "discord", "org.kde.gwenview", "org.kde.haruna", "vlc", "org.kde.kcalc", "org.kde.okular",
             ]);
             s.truncate(14);
@@ -170,6 +170,8 @@ impl Apps {
 
     /// The app a window belongs to. Windows name themselves loosely, so try the usual spellings.
     pub fn of_window(&self, app_id: &str) -> Option<&App> {
+        // Every sticky note has an id of its own, for the window manager to know its place by.
+        let app_id = if app_id.starts_with("fable-stickies.") { "fable-stickies" } else { app_id };
         let low = app_id.to_lowercase();
         self.get(app_id).or_else(|| self.all.iter().find(|a| a.wm_class == low && !low.is_empty())).or_else(|| {
             let same = |a: &&App| a.id.to_lowercase() == low || a.id.rsplit('.').next().is_some_and(|l| l.to_lowercase() == low);
@@ -213,7 +215,7 @@ impl Apps {
 
 fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
     // Drawn as a tile already, or an icon the user wants untouched.
-    const OWN: [&str; 6] = ["brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "echo-music"];
+    const OWN: [&str; 8] = ["brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "fable-notes", "fable-stickies", "echo-music"];
     let look = if OWN.contains(&name) { Look::Plain } else { Look::Tile };
     if name.starts_with('/') {
         return Path::new(name).exists().then(|| (name.into(), look));
