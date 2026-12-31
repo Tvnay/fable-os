@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts Fable OS from the login screen: the window manager, and inside it the shell. Leaving the shell logs out.
 share=/usr/share/fable-os/session
-vars="XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_MENU_PREFIX QT_QPA_PLATFORMTHEME"
+vars="XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_MENU_PREFIX QT_QPA_PLATFORMTHEME KDE_FULL_SESSION KDE_SESSION_VERSION"
 
 if [ "$1" != inside ]; then
     export XDG_CURRENT_DESKTOP=Fable XDG_SESSION_TYPE=wayland
@@ -10,6 +10,11 @@ if [ "$1" != inside ]; then
     # KDE apps keep their icons, colours and "Open with" lists. Without KDE's part, Qt apps still get Fable's file dialogs.
     export XDG_MENU_PREFIX=plasma- QT_QPA_PLATFORMTHEME=kde
     [ -e /usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so ] || QT_QPA_PLATFORMTHEME=xdgdesktopportal
+    # A person coming from KDE has the key to their browser logins in KDE's wallet. Chromium and Electron look there only when
+    # all three say KDE, and without the key they delete the logins.
+    if [ -e "${XDG_DATA_HOME:-$HOME/.local/share}/kwalletd/kdewallet.kwl" ] && command -v kwalletd6 > /dev/null; then
+        export XDG_CURRENT_DESKTOP=Fable:KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6
+    fi
     # Its messages go to the journal, not onto the screen while it starts.
     systemd-cat -t fable /usr/lib/fable-os/fable-win "$0" inside
     status=$?
@@ -19,6 +24,8 @@ if [ "$1" != inside ]; then
 fi
 
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
+# Hands the login password to KDE's wallet, so it opens without asking.
+[ -n "$PAM_KWALLET5_LOGIN" ] && [ -x /usr/lib/pam_kwallet_init ] && /usr/lib/pam_kwallet_init &
 # Documents, Pictures and so on for a new person; does nothing the next time.
 command -v xdg-user-dirs-update > /dev/null && xdg-user-dirs-update
 # Says a word when it covers the screen, so the desktop builds up behind it. Without the welcome it ends at once.
