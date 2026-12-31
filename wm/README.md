@@ -14,6 +14,7 @@ The `fable-session` package installs it as `/usr/lib/fable-os/fable-win`, next t
 | Drawing first | Its drawing threads go before ordinary programs, as in KWin, so the picture does not stutter on a busy computer. |
 | Night light | Warmer colours in the evening. Screenshots and shared screens keep their real colours. On a turned screen, pictures taken while it is on come out wrong for now. |
 | Sticky notes | Fable Stickies come back at the place and size they had, kept in `~/.config/fable-os/sticky-places/`. An app cannot do that by itself on Wayland. |
+| Dragging files | Ctrl copies them, whatever the window under the mouse would do. |
 | Shortcuts in a session | Keyboard shortcuts also work when it is started with the shell as its one program. |
 | Window size | A new window that fits the screen opens at the size it asks for, in the middle. |
 | One pane per window | Title bar and content share one sheet of glass, with a light tint so the title stays readable. |

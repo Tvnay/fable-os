@@ -154,6 +154,25 @@ pub fn delete(p: &Path) -> Res {
     Ok(())
 }
 
+/// Tells from now on when something in a folder appears, goes or gets another name.
+#[allow(dead_code)] // for the shell
+pub fn watch(dir: &Path, tell: impl Fn() + Send + 'static) {
+    let dir = c(dir);
+    std::thread::spawn(move || unsafe {
+        let fd = libc::inotify_init1(libc::IN_CLOEXEC);
+        if libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVE | libc::IN_ONLYDIR) < 0 { return }
+        let mut b = [0u8; 4096];
+        // Many files at once are one piece of news.
+        while libc::read(fd, b.as_mut_ptr().cast(), b.len()) > 0 { tell(); std::thread::sleep(Duration::from_millis(200)) }
+    });
+}
+/// Where the person keeps their "Documents" and so on.
+pub fn user_dir(key: &str) -> PathBuf {
+    let conf = std::env::var_os("XDG_CONFIG_HOME").map_or(home().join(".config"), PathBuf::from).join("user-dirs.dirs");
+    fs::read_to_string(conf).unwrap_or_default().lines().find_map(|l| l.strip_prefix(&format!("XDG_{}_DIR=\"", key.to_uppercase()))?.strip_suffix('"').map(|v| v.strip_prefix("$HOME").map_or(PathBuf::from(v), |r| home().join(r.trim_start_matches('/')))))
+        .unwrap_or_else(|| home().join(key))
+}
+
 pub fn encode(p: &Path) -> String { p.as_os_str().as_bytes().iter().map(|b| if b.is_ascii_alphanumeric() || b"/-._~".contains(b) { (*b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 pub fn decode(s: &str) -> PathBuf {
     let (b, mut out, mut i) = (s.as_bytes(), vec![], 0);
@@ -259,6 +278,18 @@ pub fn icon_names() -> HashMap<String, String> {
         out.entry(end.to_lowercase()).or_insert_with(|| format!("{} {} {family}-x-generic", mime.replace('/', "-"), generic.get(mime).map_or("", |s| s)));
     }
     out
+}
+
+/// Names of the icons that suit an item, the best first.
+pub fn icons_of(i: &Item, names: &HashMap<String, String>) -> String {
+    if i.dir {
+        let special = [("Desktop", "user-desktop"), ("Documents", "folder-documents"), ("Downloads", "folder-downloads"), ("Music", "folder-music"), ("Pictures", "folder-pictures"), ("Videos", "folder-videos"), ("Public", "folder-publicshare"), ("Templates", "folder-templates")];
+        return format!("{} folder", special.iter().find(|s| i.name == s.0 && i.path.parent() == Some(&home())).map_or("folder", |s| s.1));
+    }
+    // "a.tar.gz" is looked up as tar.gz first, then as gz.
+    let low = i.name.to_lowercase();
+    let hit = low.match_indices('.').find_map(|(k, _)| names.get(&low[k + 1..]).cloned());
+    format!("{} text-x-generic unknown", hit.unwrap_or_default())
 }
 
 /// Whether a file name suits one of the patterns: "*.png", "*.[pP][nN][gG]", "image/png" or "image/*". No patterns suit everything.

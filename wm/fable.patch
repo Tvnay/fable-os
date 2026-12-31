@@ -2357,6 +2357,40 @@ index 31f75e0..c31f1b3 100644
 +        tracing::info!("Drawing at ordinary priority: {}", std::io::Error::last_os_error());
 +    }
 +}
+diff --git a/src/wayland/handlers/data_device.rs b/src/wayland/handlers/data_device.rs
+index 51dae6f..5e1da46 100644
+--- a/src/wayland/handlers/data_device.rs
++++ b/src/wayland/handlers/data_device.rs
+@@ -7,11 +7,15 @@ use smithay::{
+         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType},
+         pointer::{CursorImageStatus, CursorImageSurfaceData, Focus},
+     },
+-    reexports::wayland_server::protocol::wl_surface::WlSurface,
++    reexports::wayland_server::protocol::{
++        wl_data_device_manager::DndAction, wl_surface::WlSurface,
++    },
+     utils::{IsAlive, Logical, Point},
+     wayland::{
+         compositor::{self, SurfaceAttributes},
+-        selection::data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
++        selection::data_device::{
++            DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, default_action_chooser,
++        },
+     },
+ };
+ use std::sync::Mutex;
+@@ -133,4 +137,11 @@ impl DataDeviceHandler for State {
+     fn data_device_state(&mut self) -> &mut DataDeviceState {
+         &mut self.common.data_device_state
+     }
++
++    /// Ctrl copies, as in every file manager. Otherwise the window under the mouse chooses.
++    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
++        let ctrl = self.common.shell.read().seats.last_active().get_keyboard().is_some_and(|k| k.modifier_state().ctrl);
++        let copy = ctrl && available.contains(DndAction::Copy);
++        default_action_chooser(available, if copy { DndAction::Copy } else { preferred })
++    }
+ }
 diff --git a/src/wayland/handlers/xdg_shell/mod.rs b/src/wayland/handlers/xdg_shell/mod.rs
 index 186306d..be89a49 100644
 --- a/src/wayland/handlers/xdg_shell/mod.rs

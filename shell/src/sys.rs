@@ -81,6 +81,10 @@ pub enum Msg {
     Offers(Vec<crate::apps::Offer>),
     /// `fable-shell <words>` run by a keyboard shortcut.
     Command(String),
+    /// Files from any window, over one of the panels.
+    Drag(crate::dnd::Drag),
+    /// Something in the desktop folder changed.
+    Desk,
 }
 
 pub enum Do {

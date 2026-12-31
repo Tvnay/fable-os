@@ -1107,10 +1107,13 @@ dependencies = [
 name = "fable-files"
 version = "0.1.0"
 dependencies = [
+ "i-slint-core",
  "libc",
+ "raw-window-handle",
  "serde_json",
  "slint",
  "slint-build",
+ "wayland-client",
 ]
 
 [[package]]
@@ -3910,6 +3913,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

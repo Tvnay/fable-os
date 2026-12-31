@@ -2,10 +2,13 @@
 use crate::{
     apps::{App, Apps, Offer},
     draw::{Art, At, Look, Painter, Rect, Scene, Wave},
+    ops::{Item, icons_of},
     sys::{Media, Mode, Note, Now, Sound, Status, Weather},
 };
 use std::{
+    collections::HashMap,
     fmt::Write,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -32,11 +35,15 @@ const GREEN: &str = "#32d74b";
 const ORANGE: &str = "#ff9f0a";
 /// Minutes a click on the island can start a timer with.
 const TIMES: [u32; 4] = [1, 5, 10, 30];
+/// The place of one file on the desktop.
+pub const DESK: (f32, f32) = (104., 90.);
 pub const WIDGETS: [Kind; 3] = [Kind::Clock, Kind::Calendar, Kind::Weather];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Wallpaper,
+    /// What is in the desktop folder.
+    Desk,
     Clock,
     Calendar,
     Weather,
@@ -68,6 +75,9 @@ pub enum Act {
     /// Dock click: start, bring forward, or minimise.
     Task(String),
     Pin(bool, String),
+    /// Something on the desktop: a click selects it, a second one opens it.
+    File(PathBuf),
+    Open(Vec<String>),
     CloseApp(String),
     Run(&'static str),
     Screenshot,
@@ -173,6 +183,12 @@ pub struct Ui {
     /// Widgets that the user moved.
     pub places: Vec<(Kind, (f32, f32))>,
     pub wins: Vec<Win>,
+    /// The files on the desktop, the selected one, and the folder that a drag is over.
+    pub desk: Vec<Item>,
+    pub picked: Option<PathBuf>,
+    pub onto: Option<PathBuf>,
+    /// Icons for file endings.
+    pub names: HashMap<String, String>,
     /// The screen that is being drawn or used: its size and number.
     pub screen: (f32, f32),
     pub on: u32,
@@ -265,6 +281,9 @@ impl Ui {
         let (x, y) = self.places.iter().find(|p| p.0 == kind).map_or((x, y), |p| p.1);
         Rect(x.min(w - ww).max(0.), y.min(h - u).max(BAR), ww, u)
     }
+    pub fn desk_grid(&self) -> (usize, usize) {
+        grid(self.desk.len(), (self.screen.0 * 0.6, self.screen.1 - BAR - self.slab().1 - 24.))
+    }
     /// The places as lines like "Clock 12 40".
     pub fn read_places(text: &str) -> Vec<(Kind, (f32, f32))> {
         text.lines()
@@ -300,6 +319,7 @@ impl Ui {
         let mut s = Scene::default();
         match kind {
             Kind::Wallpaper => self.wallpaper(&mut s, size),
+            Kind::Desk => self.desk(&mut s, size),
             Kind::Clock => clock(&mut s, size),
             Kind::Calendar => self.calendar(&mut s, size),
             Kind::Weather => self.weather(&mut s, size),
@@ -319,6 +339,36 @@ impl Ui {
         s.rect(Rect(0., 0., w, h), 0., "#3b3550", 1.);
         if let Some(p) = crate::theme::wallpaper() {
             let _ = write!(s.svg, r#"<image href="{}" width="{w}" height="{h}" preserveAspectRatio="xMidYMid slice"/>"#, crate::draw::escape(&p.to_string_lossy()));
+        }
+    }
+
+    /// The picture of a file, as in Fable Files.
+    pub fn file_art(&mut self, f: &Item, x: f32, y: f32, size: f32) -> Option<Art> {
+        let names = icons_of(f, &self.names);
+        let (path, look) = names.split_whitespace().find_map(|n| self.apps.icon(n).filter(|i| i.1 == Look::Plain))?;
+        Some(Art { path, look, x, y, size, alpha: 1. })
+    }
+
+    fn desk(&mut self, s: &mut Scene<Act>, (w, _): (f32, f32)) {
+        s.halo = Some(("#000000", 0.45));
+        let (rows, cols) = self.desk_grid();
+        let room = rows * cols;
+        let more = self.desk.len() > room;
+        for (i, f) in self.desk.clone().iter().take(room).enumerate() {
+            let r = Rect(w - (i / rows + 1) as f32 * DESK.0, (i % rows) as f32 * DESK.1, DESK.0, DESK.1);
+            let mid = r.0 + DESK.0 / 2.;
+            if more && i + 1 == room {
+                s.text(At::Middle, mid, r.1 + 50., 13., 600, "#ffffff", 1., &format!("{} more…", self.desk.len() - i));
+                s.hit(r, Act::Open(vec!["fable-files".into(), f.path.parent().unwrap_or(&f.path).to_string_lossy().into()]));
+                continue;
+            }
+            if [&self.picked, &self.onto].contains(&&Some(f.path.clone())) {
+                s.rect(Rect(r.0 + 5., r.1 + 1., DESK.0 - 10., DESK.1 - 4.), 12., &self.accent, 0.5);
+            }
+            s.art.extend(self.file_art(f, mid - 27., r.1 + 6., 54.));
+            let name = self.paint.fit(&f.name, 12., 500, DESK.0 - 14.);
+            s.text(At::Middle, mid, r.1 + 77., 12., 500, "#ffffff", 1., &name);
+            s.hit(r, Act::File(f.path.clone()));
         }
     }
 
@@ -1027,6 +1077,12 @@ impl Ui {
     }
 }
 
+/// Rows and columns for so many files on the desktop; they fill it from the top down.
+fn grid(n: usize, room: (f32, f32)) -> (usize, usize) {
+    let rows = (room.1 / DESK.1).max(1.) as usize;
+    (rows.min(n), n.div_ceil(rows).min((room.0 / DESK.0).max(1.) as usize))
+}
+
 fn buttons(n: &Note) -> impl Iterator<Item = &(String, String)> {
     n.actions.iter().filter(|a| a.0 != "default" && !a.1.is_empty()).take(3)
 }
@@ -1076,6 +1132,12 @@ fn clock(s: &mut Scene<Act>, (w, h): (f32, f32)) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn files_fill_the_desktop() {
+        let on = |n| grid(n, (819., 640.));
+        assert_eq!([0, 1, 7, 8, 500].map(on), [(0, 0), (1, 1), (7, 1), (7, 2), (7, 7)]);
+        assert_eq!(grid(3, (10., 10.)), (1, 1), "a tiny screen");
+    }
     #[test]
     fn counts_and_places() {
         assert_eq!([59, 61, 3723].map(|s| count(Duration::from_secs(s))), ["0:59", "1:01", "1:02:03"]);

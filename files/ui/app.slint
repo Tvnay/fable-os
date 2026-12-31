@@ -62,6 +62,7 @@ component Entry inherits Rectangle {
     callback click(bool, bool);
     callback open();
     callback take(bool);
+    callback carry();
     measure := Text { visible: false; text: root.wide ? root.it.stem : root.it.name; font-size: 12px; }
     border-radius: grid ? 9px : 0px;
     background: drop.has-drag ? #0a6fe0 : it.picked ? C.accent : t.has-hover || under ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
@@ -90,6 +91,7 @@ component Entry inherits Rectangle {
         DragArea {
             x: root.grid ? 14px : 0px; width: root.grid ? parent.width - 28px : min(parent.width - (root.wide ? 264px : 198px), measure.preferred-width + (root.it.label > 0 ? 58px : 41px)); height: 100%;
             enabled: root.it.name != ".."; data: root.data; allow-copy: true; allow-move: true;
+            changed dragging => { if self.dragging { root.carry(); } }
             t := TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down { root.press(e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); }
@@ -128,6 +130,7 @@ component Pane inherits Rectangle {
     callback click(int, bool, bool);
     callback open(int);
     callback take(int, bool);
+    callback carry();
     callback band(int, int, int, int, bool);     // lines and columns from the first to the last
     property <bool> banding;
     property <Point> from;                       // in the list's own measure, so that it stays when the list scrolls
@@ -223,6 +226,7 @@ component Pane inherits Rectangle {
                                 click(c, s) => { root.click(i, c, s); }
                                 open => { root.open(i); }
                                 take(copy) => { root.take(i, copy); }
+                                carry => { root.carry(); }
                             }
                         }
                     }
@@ -288,6 +292,7 @@ export component App inherits Window {
     callback click(int, bool, bool);
     callback open(int);
     callback take(int, bool);
+    callback carry();
     callback take-place(int, bool);
     callback band(int, int, int, int, bool);
     callback place(int);
@@ -399,7 +404,7 @@ export component App inherits Window {
                         visible: true;
                         to-tab(i) => { root.tab(i); } add-tab => { root.tab(-1); } close-tab(i) => { root.close-tab(i); } crumb(i) => { root.crumb(i); } sort(k) => { root.sort(k); }
                         press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right && root.pick == "" { menu.show(p); } }
-                        click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); }
+                        click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); } carry => { root.carry(); }
                         band(a, b, c, d, more) => { root.band(a, b, c, d, more); }
                     }
                 }

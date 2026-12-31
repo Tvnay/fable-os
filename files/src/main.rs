@@ -1,11 +1,18 @@
+#[allow(dead_code)] // the shell uses the rest
+#[path = "../../shell/src/dnd.rs"]
+mod dnd;
 mod ops;
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../../shell/src/theme.rs"]
 mod theme;
 
+use dnd::{Dnd, Drag};
+use i_slint_core::{input::BackendDragEvent, items::{AllowedDragActions, DragAction, DropEvent}, window::WindowInner};
 use ops::{Clash, Drive, Item, Res, Sort};
+use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use slint::{ComponentHandle, DataTransfer, Image, Model, ModelRc, SharedString, VecModel, platform::Key};
 use std::{cell::RefCell, collections::{HashMap, HashSet}, io::Write, os::unix::ffi::OsStrExt, path::{Path, PathBuf}, process::{Command, Stdio}, rc::Rc, sync::{Arc, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant, SystemTime}};
+use wayland_client::{Connection, Proxy, backend::{Backend, ObjectId}, protocol::wl_surface::WlSurface};
 
 slint::include_modules!();
 
@@ -27,7 +34,7 @@ struct State {
     pane: Files, hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>,
     held: (Vec<PathBuf>, bool), undo: Vec<(PathBuf, PathBuf)>, ask: Option<Ask>, typed: (String, Option<Instant>), names: HashMap<String, String>, icons: HashMap<String, Image>,
 }
-struct Ctx { ui: App, s: RefCell<State>, stop: Arc<AtomicBool> }
+struct Ctx { ui: App, s: RefCell<State>, stop: Arc<AtomicBool>, dnd: RefCell<Option<(Dnd, WlSurface)>>, dropped: RefCell<Option<Vec<PathBuf>>> }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
 
 /// Runs on the window's thread, from any thread.
@@ -62,11 +69,6 @@ fn apps_for(kind: &str) -> Vec<PathBuf> {
     output("gio", &["mime", kind]).split_whitespace().filter(|w| w.ends_with(".desktop") && seen.insert(w.to_string())).filter_map(|id| dirs.iter().map(|d| d.join("applications").join(id)).find(|p| p.is_file())).collect()
 }
 fn kind_of(p: &Path) -> String { output("gio", &["info", "-a", "standard::content-type", &p.to_string_lossy()]).split("standard::content-type: ").nth(1).unwrap_or("").trim().into() }
-fn user_dir(key: &str) -> PathBuf {
-    let conf = std::env::var_os("XDG_CONFIG_HOME").map_or(ops::home().join(".config"), PathBuf::from).join("user-dirs.dirs");
-    std::fs::read_to_string(conf).unwrap_or_default().lines().find_map(|l| l.strip_prefix(&format!("XDG_{}_DIR=\"", key.to_uppercase()))?.strip_suffix('"').map(|v| v.strip_prefix("$HOME").map_or(PathBuf::from(v), |r| ops::home().join(r.trim_start_matches('/')))))
-        .unwrap_or_else(|| ops::home().join(key))
-}
 fn clip(kind: &str, text: &str) -> bool {
     let child = Command::new("wl-copy").args(["-t", kind]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
     child.is_ok_and(|mut c| c.stdin.take().is_some_and(|mut i| i.write_all(text.as_bytes()).is_ok()) && c.wait().is_ok_and(|s| s.success()))
@@ -83,15 +85,7 @@ impl State {
         i
     }
     fn row(&mut self, i: &Item, picked: bool) -> Row {
-        let names = if i.dir {
-            let special = [("Desktop", "user-desktop"), ("Documents", "folder-documents"), ("Downloads", "folder-downloads"), ("Music", "folder-music"), ("Pictures", "folder-pictures"), ("Videos", "folder-videos"), ("Public", "folder-publicshare"), ("Templates", "folder-templates")];
-            format!("{} folder", special.iter().find(|s| i.name == s.0 && i.path.parent() == Some(&ops::home())).map_or("folder", |s| s.1))
-        } else {
-            // "a.tar.gz" is looked up as tar.gz first, then as gz.
-            let low = i.name.to_lowercase();
-            let hit = low.match_indices('.').find_map(|(k, _)| self.names.get(&low[k + 1..]).cloned());
-            format!("{} text-x-generic unknown", hit.unwrap_or_default())
-        };
+        let names = ops::icons_of(i, &self.names);
         let (stem, ending) = i.split();
         Row {
             icon: self.icon(&names), name: i.name.as_str().into(), stem: stem.into(), ending: ending.into(), dir: i.dir, picked, label: i.label as i32,
@@ -182,7 +176,7 @@ impl Ctx {
         let mut s = self.s.borrow_mut();
         let mut all: Vec<(String, &str, PathBuf)> = vec![("Home".into(), "user-home", ops::home())];
         for (key, icon) in [("Desktop", "user-desktop"), ("Documents", "folder-documents"), ("Download", "folder-downloads"), ("Music", "folder-music"), ("Pictures", "folder-pictures"), ("Videos", "folder-videos")] {
-            let mut d = user_dir(key);
+            let mut d = ops::user_dir(key);
             if key == "Download" && !d.is_dir() { d = ops::home().join("Downloads") }
             if d.is_dir() && d != ops::home() { all.push((name(&d), icon, d)) }
         }
@@ -381,7 +375,7 @@ impl Ctx {
     fn paste(&self) {
         let held = self.s.borrow().held.clone();
         let out = Command::new("wl-paste").args(["-n", "-t", "text/uri-list"]).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
-        let files: Vec<PathBuf> = out.map_or(held.0.clone(), |o| String::from_utf8_lossy(&o.stdout).lines().filter_map(|l| l.trim().strip_prefix("file://")).map(|l| ops::decode(&l[l.find('/').unwrap_or(0)..])).collect());
+        let files: Vec<PathBuf> = out.map_or(held.0.clone(), |o| dnd::files(&String::from_utf8_lossy(&o.stdout)));
         if files.is_empty() { return self.say("There are no files to paste", true) }
         let cut = held.1 && files == held.0;
         if cut { self.s.borrow_mut().held = Default::default() }
@@ -545,9 +539,49 @@ impl Ctx {
         self.drop_in(to, copy)
     }
     fn drop_in(&self, to: PathBuf, copy: bool) {
-        let items = self.chosen();
+        let items = self.dropped.take().unwrap_or_else(|| self.chosen());
         if items.contains(&to) || (!copy && items.iter().all(|x| x.parent() == Some(&to))) { return }
         self.put(items, to, !copy);
+    }
+    /// Listens on the window's own connection for drags from and to other windows. On X11 they stay inside this one.
+    fn listen(&self) -> Option<(Dnd, WlSurface)> {
+        let h = self.ui.window().window_handle();
+        let (RawDisplayHandle::Wayland(d), RawWindowHandle::Wayland(w)) = (h.display_handle().ok()?.as_raw(), h.window_handle().ok()?.as_raw()) else { return None };
+        // The window has both until the program ends, and this connection has a queue of its own.
+        let conn = Connection::from_backend(unsafe { Backend::from_foreign_display(d.display.as_ptr().cast()) });
+        let surface = WlSurface::from_id(&conn, unsafe { ObjectId::from_ptr(WlSurface::interface(), w.surface.as_ptr().cast()) }.ok()?).ok()?;
+        let (dnd, ears) = Dnd::new(conn, |d| on_ui(move |c| c.drag(d)))?;
+        ears.listen();
+        Some((dnd, surface))
+    }
+    /// A drag began here: the window manager takes it over, so that it can go anywhere.
+    fn carry(&self) {
+        let (dnd, items) = (self.dnd.borrow(), self.chosen());
+        let Some((dnd, from)) = dnd.as_ref().filter(|_| !items.is_empty()) else { return };
+        let picture = { let s = self.s.borrow(); s.pane.rows.iter().find(|r| r.picked).and_then(|r| r.icon.to_rgba8_premultiplied()) };
+        dnd.start(from, &items, picture.map(|p| (p.width() as i32, p.as_slice().iter().flat_map(|p| [p.b, p.g, p.r, p.a]).collect())));
+        // The toolkit will not see the button go up.
+        self.ui.window().dispatch_event(slint::platform::WindowEvent::PointerExited);
+    }
+    fn drag(&self, d: Drag) {
+        let w = WindowInner::from_pub(self.ui.window());
+        let (allowed, event) = (AllowedDragActions { copy: true, move_: true, link: false }, |at: (f32, f32), copy| {
+            let mut e = DropEvent::default();
+            (e.data, e.position, e.proposed_action) = (self.ui.get_data(), slint::LogicalPosition::new(at.0, at.1), if copy { DragAction::Copy } else { DragAction::Move });
+            e
+        });
+        match d {
+            Drag::Over(_, at, copy) => {
+                let yes = w.process_drag_event(BackendDragEvent::Move { event: event(at, copy), allowed }).is_some_and(|a| a != DragAction::None);
+                if let Some((dnd, _)) = &*self.dnd.borrow() { dnd.take(yes) }
+            }
+            Drag::Gone => { w.process_drag_event(BackendDragEvent::Leave); }
+            Drag::Drop(_, at, copy, files) => {
+                self.dropped.replace(Some(files));
+                w.process_drag_event(BackendDragEvent::Drop { event: event(at, copy), allowed });
+                self.dropped.take();
+            }
+        }
     }
     fn place(&self, i: usize) {
         let (to, node) = { let s = self.s.borrow(); let first = s.places.len() - s.drives.len(); (s.places[i].clone(), i.checked_sub(first).map(|k| s.drives[k].node.clone())) };
@@ -570,6 +604,7 @@ impl Ctx {
         if old { self.load(None) }
         let now = ["/proc/self/mounts", "/proc/partitions"].map(|f| std::fs::read_to_string(f).unwrap_or_default()).concat();
         if now != self.s.borrow().drives_seen { self.s.borrow_mut().drives_seen = now; self.find_drives() }
+        if self.dnd.borrow().is_none() { let d = self.listen(); self.dnd.replace(d); }
     }
 }
 fn drive(what: &str, node: &str) -> Res<String> {
@@ -607,7 +642,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_data(d);
     let suit = said.get("suit").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default();
     let s = State { pick, suit, picks: vec![], pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
-    let ctx = Rc::new(Ctx { ui, s: RefCell::new(s), stop: Default::default() });
+    let ctx = Rc::new(Ctx { ui, s: RefCell::new(s), stop: Default::default(), dnd: Default::default(), dropped: Default::default() });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
     if let Some(pick) = pick {
@@ -627,6 +662,8 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_press, |c, i, ctrl, shift| c.press(i, ctrl, shift));
     on!(on_click, |c, i, ctrl, shift| c.click(i as usize, ctrl, shift));
     on!(on_open, |c, i| c.open(i as usize));
+    // Not from inside the callback, where the toolkit does not let its own drag end.
+    on!(on_carry, |_c| on_ui(|c| c.carry()));
     on!(on_take, |c, i, copy| c.take(i, copy));
     on!(on_take_place, |c, i, copy| { let to = c.s.borrow().places[i as usize].clone(); c.drop_in(to, copy) });
     on!(on_band, |c, a, b, x, y, more| c.band((a, b), (x, y), more));
@@ -650,12 +687,14 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.invoke_focus_list();
     ui.run()?;
     CTX.set(None);
+    let mut code = 0;
     if pick.is_some() {
         let picks = std::mem::take(&mut ctx.s.borrow_mut().picks);
         let mut out = std::io::stdout().lock();
         for p in &picks { let _ = out.write_all(p.as_os_str().as_bytes()).and_then(|_| out.write_all(&[0])); }
         let _ = out.flush();
-        std::process::exit(picks.is_empty() as i32)
+        code = picks.is_empty() as i32;
     }
-    Ok(())
+    // At once: the thread for drags still listens on the connection that a slower end would close.
+    unsafe { libc::_exit(code) }
 }

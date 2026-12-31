@@ -6,9 +6,12 @@ license = "GPL-3.0-only"
 description = "The file manager of Fable OS"
 
 [dependencies]
+i-slint-core = { version = "=1.19.1", default-features = false } # drags from other windows, which slint itself does not offer yet
 libc = "0.2"
+raw-window-handle = "0.6"
 serde_json = "1"
-slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility", "raw-window-handle-06"] }
+wayland-client = { version = "0.31", features = ["system"] }
 
 [build-dependencies]
 slint-build = "1.19"
