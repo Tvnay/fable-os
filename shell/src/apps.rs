@@ -2,7 +2,7 @@
 use crate::draw::Look;
 use std::{
     collections::{HashMap, HashSet},
-    env, fs,
+    fs,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -186,8 +186,8 @@ impl Apps {
     }
 
     pub fn scan(&mut self) {
-        // "Fable:KDE" is for the wallet; KDE's own settings pages stay out of the launcher.
-        let desktop = env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').next().unwrap_or_default().to_string();
+        // Not from the environment: that also says KDE while KDE's wallet is in use, and KDE's own settings pages stay out of the launcher.
+        let desktop = "Fable".to_string();
         let (mut seen, mut all) = (HashSet::new(), vec![]);
         fn walk(root: &Path, dir: &Path, seen: &mut HashSet<String>, all: &mut Vec<App>, desktop: &str) {
             for e in fs::read_dir(dir).into_iter().flatten().flatten() {

@@ -1,0 +1,11 @@
+#%PAM-1.0
+# The login page of Fable OS. The lines with "-" are skipped when their part is not installed, and none of them can stop a login.
+auth       requisite    pam_nologin.so
+auth       include      system-local-login
+-auth      optional     pam_fable_wallet.so
+-auth      optional     pam_kwallet5.so
+account    include      system-local-login
+password   include      system-local-login
+session    include      system-local-login
+-session   optional     pam_fable_wallet.so
+-session   optional     pam_kwallet5.so auto_start force_run

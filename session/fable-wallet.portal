@@ -1,0 +1,4 @@
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.fablewallet
+Interfaces=org.freedesktop.impl.portal.Secret
+UseIn=Fable

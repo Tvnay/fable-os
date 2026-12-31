@@ -1,0 +1,30 @@
+[package]
+name = "fable-wallet"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Keeps the passwords and keys of programs, encrypted with the login password"
+
+[lib]
+name = "pam_fable_wallet"
+path = "src/pam.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+aes = "0.8"
+async-channel = "2"
+argon2 = { version = "0.5", features = ["zeroize"] }
+cbc = { version = "0.1", features = ["alloc"] }
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+hkdf = "0.12"
+libc = "0.2"
+num-bigint = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zbus = "5"
+zeroize = "1"
+
+[profile.release]
+strip = true

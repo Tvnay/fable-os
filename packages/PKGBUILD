@@ -2,7 +2,7 @@
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
 pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps)
-pkgver=0.7.0
+pkgver=0.8.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
@@ -27,6 +27,7 @@ build() {
     (cd "$_src/shell" && cargo build --release --locked)
     (cd "$_src/installer" && cargo build --release --locked)
     (cd "$_src/apps" && cargo build --release --locked)
+    (cd "$_src/wallet" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
 
@@ -40,6 +41,7 @@ check() {
     (cd "$_src/shell" && cargo test --release --locked)
     (cd "$_src/installer" && cargo test --release --locked)
     (cd "$_src/apps" && cargo test --release --locked)
+    (cd "$_src/wallet" && cargo test --release --locked)
 }
 
 package_fable-art() {
@@ -64,10 +66,12 @@ package_fable-session() {
         networkmanager bluez-utils wireplumber libpulse libpipewire pipewire-audio sound-theme-freedesktop power-profiles-daemon curl xdg-utils xdg-user-dirs
         polkit pam at-spi2-core espeak-ng swayidle grim wl-clipboard xdg-desktop-portal-gtk fastfetch)
     optdepends=('plasma-integration: KDE apps keep their colours')
+    provides=(org.freedesktop.secrets)
     backup=(etc/pam.d/fable-lock)
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/fable-win" "$f/fable-win"
-    install -m755 "$t/fable-power" "$t/fable-polkit" "$t/fable-portal" "$t/fable-share" "$f/"
+    install -m755 "$t/fable-power" "$t/fable-polkit" "$t/fable-portal" "$t/fable-share" "$t/fable-wallet" "$f/"
+    install -Dm755 "$t/libpam_fable_wallet.so" "$pkgdir/usr/lib/security/pam_fable_wallet.so"
     install -m755 -Dt "$pkgdir/usr/bin" "$t/fable-speak"
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shot"
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$t/fable-welcome" "$_src/session/fable-session"
@@ -77,8 +81,8 @@ package_fable-session() {
     { cat "$_src/desktop/color-schemes/FableOS.colors"; printf '\n[Icons]\nTheme=FableOS\n'; } > "$d/xdg/kdeglobals"
     printf '[Default Applications]\ninode/directory=fable-files.desktop\n' > "$d/xdg/mimeapps.list"
     install -Dm644 "$_src/session/fable.desktop" "$pkgdir/usr/share/wayland-sessions/fable.desktop"
-    install -Dm644 "$_src/session/fable-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/fable-portals.conf"
-    install -Dm644 "$_src/session/fable.portal" "$pkgdir/usr/share/xdg-desktop-portal/portals/fable.portal"
+    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal" "$_src/session/fable-portals.conf" "$_src/session/fable-kde-portals.conf"
+    install -Dm644 -t "$pkgdir/usr/share/xdg-desktop-portal/portals" "$_src/session/fable.portal" "$_src/session/fable-wallet.portal"
     install -Dm644 -t "$pkgdir/usr/share/applications" "$_src/session/fable-share.desktop"
     install -Dm644 -t "$pkgdir/usr/share/dbus-1/services" "$_src/session/org.freedesktop.impl.portal.desktop.fable.service"
     install -Dm644 "$startdir/org.fableos.power.policy" "$pkgdir/usr/share/polkit-1/actions/org.fableos.power.policy"
@@ -171,6 +175,8 @@ package_fable-login() {
     arch=(any)
     license=(GPL-3.0-only)
     depends=("fable-session=$pkgver" greetd)
+    backup=(etc/pam.d/fable-login)
+    install -Dm644 "$_src/session/fable-login.pam" "$pkgdir/etc/pam.d/fable-login"
     install -Dm755 "$_src/session/fable-login" "$pkgdir/usr/lib/fable-os/fable-login"
     install -Dm644 "$_src/session/greetd.toml" "$pkgdir/usr/share/fable-os/greetd.toml"
     install -Dm644 "$_src/session/greetd.conf" "$pkgdir/usr/lib/systemd/system/greetd.service.d/fable.conf"

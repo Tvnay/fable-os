@@ -1,4 +1,7 @@
 # Fable OS login page. Read instead of /etc/greetd/config.toml.
+[general]
+service = "fable-login"
+
 [terminal]
 vt = 1
 
