@@ -266,7 +266,7 @@ package_fab-connekt() {
 package_fable-apps() {
     pkgdesc='Viewer, player, text editor, calculator, system monitor and tour of Fable OS'
     license=(GPL-3.0-only)
-    depends=("fable-files=$pkgver" poppler mpv wl-clipboard glib2 fontconfig libgcc glibc)
+    depends=("fable-files=$pkgver" poppler mpv ffmpeg xdg-user-dirs wl-clipboard glib2 fontconfig libgcc glibc)
     local n
     for n in view play text calc monitor tour; do
         install -Dm755 -t "$pkgdir/usr/bin" "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-$n"
