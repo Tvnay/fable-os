@@ -11,6 +11,7 @@ The `fable-session` package installs it as `/usr/lib/fable-os/fable-win`, next t
 | Window buttons | Close, minimise and zoom on the left. Symbols appear under the pointer; the buttons are grey when the window is not active. |
 | Several panes per panel | A panel gets one piece of glass for every rectangle of its blur region, as in the control centre. |
 | Animations | Windows wobble like jelly while you move them, pour into their dock icon, glide when maximised, grow when opened and fade away when closed. Each can be switched off in Fable Settings. |
+| Drawing first | Its drawing threads go before ordinary programs, as in KWin, so the picture does not stutter on a busy computer. |
 | Night light | Warmer colours in the evening. Screenshots and shared screens keep their real colours. On a turned screen, pictures taken while it is on come out wrong for now. |
 | Sticky notes | Fable Stickies come back at the place and size they had, kept in `~/.config/fable-os/sticky-places/`. An app cannot do that by itself on Wayland. |
 | Shortcuts in a session | Keyboard shortcuts also work when it is started with the shell as its one program. |

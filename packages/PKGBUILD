@@ -78,6 +78,7 @@ package_fable-session() {
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shot"
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$t/fable-welcome" "$_src/session/fable-session"
     install -Dm644 "$_src/session/fable-lock.pam" "$pkgdir/etc/pam.d/fable-lock"
+    install -Dm644 "$_src/session/limits.conf" "$pkgdir/etc/security/limits.d/10-fable.conf"
     mkdir -p "$d/xdg"
     cp -r "$_src/wm/defaults/cosmic" "$d/"
     { cat "$_src/desktop/color-schemes/FableOS.colors"; printf '\n[Icons]\nTheme=FableOS\n'; } > "$d/xdg/kdeglobals"

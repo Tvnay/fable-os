@@ -87,6 +87,8 @@ struct Panel {
 
 /// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
 const SLOW: Duration = Duration::from_millis(100);
+/// Between two steps of the wave in the island.
+const WAVE: Duration = Duration::from_millis(50);
 
 struct Top {
     key: u32,
@@ -138,6 +140,8 @@ struct Shell {
     stepped: Instant,
     minute: u32,
     counting: bool,
+    /// The wave in the island is going to move on.
+    waving: bool,
     exit: bool,
 }
 
@@ -301,6 +305,7 @@ fn main() {
         stepped: Instant::now(),
         minute: 60,
         counting: false,
+        waving: false,
         exit: false,
     };
     sh.screen_reader();
@@ -1149,8 +1154,15 @@ impl Shell {
         for v in &scene.waves {
             draw::wave(canvas, w * k, h * k, k as f32, v, self.ui.started.elapsed().as_secs_f32());
         }
-        // It flows with the frames of the screen, and stands still behind a film.
-        p.dirty |= !scene.waves.is_empty() && !self.ui.covered();
+        // Every step makes the window manager bend the glass again, so it takes fewer than the screen could show.
+        if !scene.waves.is_empty() && !self.ui.covered() && !self.waving {
+            self.waving = true;
+            let _ = self.handle.insert_source(Timer::from_duration(WAVE), |_, _, sh| {
+                sh.waving = false;
+                sh.dirty(&[Kind::Island]);
+                TimeoutAction::Drop
+            });
+        }
         if same {
             let s = p.layer.wl_surface();
             for v in &scene.waves {

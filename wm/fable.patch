@@ -1,8 +1,16 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 7804ddf..bee9083 100644
+index 7804ddf..6c9e56f 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -2902,9 +2902,9 @@ dependencies = [
+@@ -697,6 +697,7 @@ dependencies = [
+  "indexmap 2.14.2",
+  "jiff",
+  "keyframe",
++ "libc",
+  "libcosmic",
+  "libdisplay-info",
+  "libsystemd",
+@@ -2902,9 +2903,9 @@ dependencies = [
  
  [[package]]
  name = "libdisplay-info"
@@ -14,7 +22,7 @@ index 7804ddf..bee9083 100644
  dependencies = [
   "bitflags 2.13.2",
   "libc",
-@@ -2915,9 +2915,9 @@ dependencies = [
+@@ -2915,9 +2916,9 @@ dependencies = [
  
  [[package]]
  name = "libdisplay-info-derive"
@@ -26,7 +34,7 @@ index 7804ddf..bee9083 100644
  dependencies = [
   "proc-macro2",
   "quote",
-@@ -2926,9 +2926,9 @@ dependencies = [
+@@ -2926,9 +2927,9 @@ dependencies = [
  
  [[package]]
  name = "libdisplay-info-sys"
@@ -39,7 +47,7 @@ index 7804ddf..bee9083 100644
   "semver",
   "system-deps",
 diff --git a/Cargo.toml b/Cargo.toml
-index 84d7a83..e41e4f4 100644
+index 84d7a83..3e62f38 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -9,6 +9,10 @@ rust-version = "1.95"
@@ -62,6 +70,14 @@ index 84d7a83..e41e4f4 100644
  egui = { version = "0.31.1", optional = true }
  egui_plot = { version = "0.31.0", optional = true }
  i18n-embed = { version = "0.16", features = [
+@@ -78,6 +82,7 @@ xdg-user = "0.2.1"
+ xkbcommon = "0.9"
+ zbus = "6.2.1"
+ profiling = { version = "1.0" }
++libc = "0.2"
+ rustix = { version = "1.1.4", features = ["process"] }
+ rand = "0.10"
+ # CLI arguments
 diff --git a/cosmic-comp-config/Cargo.toml b/cosmic-comp-config/Cargo.toml
 index f01a4bb..be4454d 100644
 --- a/cosmic-comp-config/Cargo.toml
@@ -75,6 +91,18 @@ index f01a4bb..be4454d 100644
  serde = { version = "1", features = ["derive"] }
  ron = { version = "0.12", optional = true }
  tracing = { version = "0.1.44", features = [
+diff --git a/src/backend/kms/surface/mod.rs b/src/backend/kms/surface/mod.rs
+index cbc8938..876ffb6 100644
+--- a/src/backend/kms/surface/mod.rs
++++ b/src/backend/kms/surface/mod.rs
+@@ -502,6 +502,7 @@ fn surface_thread(
+ ) -> Result<()> {
+     let name = output.name();
+     profiling::register_thread!(&format!("Surface Thread {}", name));
++    crate::utils::rlimit::go_first();
+ 
+     let mut event_loop = EventLoop::try_new().unwrap();
+ 
 diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
 index 9ad6158..9f73cc4 100644
 --- a/src/backend/render/mod.rs
@@ -1197,6 +1225,18 @@ index 4d47576..592dc7f 100644
              "cursor_follows_focus" => {
                  let new = get_config::<bool>(&config, "cursor_follows_focus");
                  if new != state.common.config.cosmic_conf.cursor_follows_focus {
+diff --git a/src/lib.rs b/src/lib.rs
+index f88cf75..6c9d862 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -156,6 +156,7 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
+     tracy_client::Client::start();
+ 
+     utils::rlimit::increase_nofile_limit();
++    utils::rlimit::go_first();
+     // This needs to be done before any potential program launches
+     // (e.g. Xwayland) as it handles passed file descriptors.
+     let session_sock = match cosmic_comp_ipc::find_ipc_socket() {
 diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
 index c7e799b..47fd544 100644
 --- a/src/shell/element/mod.rs
@@ -2299,6 +2339,24 @@ index e88f00c..3d4ab04 100644
          let compositor_state = CompositorState::new::<Self>(dh);
          let corner_radius_state = CornerRadiusState::new::<Self>(dh);
          let data_device_state = DataDeviceState::new::<Self>(dh);
+diff --git a/src/utils/rlimit.rs b/src/utils/rlimit.rs
+index 31f75e0..c31f1b3 100644
+--- a/src/utils/rlimit.rs
++++ b/src/utils/rlimit.rs
+@@ -29,3 +29,13 @@ pub fn restore_nofile_limit() {
+         eprintln!("Failed to restore nofile soft limit: {:?}", err);
+     }
+ }
++
++/// Lets the thread that calls it go before ordinary programs, as KWin does; on a busy computer the picture
++/// stutters otherwise. Programs and threads started from it are ordinary again.
++pub fn go_first() {
++    let param = libc::sched_param { sched_priority: 1 };
++    // SAFETY: `param` outlives the call, and 0 is the calling thread.
++    if unsafe { libc::sched_setscheduler(0, libc::SCHED_RR | libc::SCHED_RESET_ON_FORK, &param) } != 0 {
++        tracing::info!("Drawing at ordinary priority: {}", std::io::Error::last_os_error());
++    }
++}
 diff --git a/src/wayland/handlers/xdg_shell/mod.rs b/src/wayland/handlers/xdg_shell/mod.rs
 index 186306d..be89a49 100644
 --- a/src/wayland/handlers/xdg_shell/mod.rs
