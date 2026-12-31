@@ -46,7 +46,11 @@ pub struct Note {
     pub icon: String,
     pub title: String,
     pub body: String,
-    pub action: bool,
+    /// What the app does when asked: its own word for it, and the button's. "default" is a click on the notification.
+    pub actions: Vec<(String, String)>,
+    /// Goes to the list of notifications when the island is done with it.
+    pub keep: bool,
+    pub time: String,
 }
 
 /// Which apps use the speakers and the microphone.
@@ -84,7 +88,8 @@ pub enum Do {
     Bluetooth(bool),
     Mode(Mode),
     Player(String, &'static str),
-    NoteClosed(u32, bool),
+    /// The person is done with it, or (false) it only ran out. With the action they chose.
+    NoteClosed(u32, bool, Option<String>),
 }
 
 /// "Volume: 0.54 [MUTED]"
@@ -139,11 +144,11 @@ fn worker(rx: mpsc::Receiver<Do>, tx: Sender<Msg>, session: Option<Connection>) 
                         let _ = c.call_method(Some(name.as_str()), "/org/mpris/MediaPlayer2", Some("org.mpris.MediaPlayer2.Player"), method, &());
                     }
                 }
-                Do::NoteClosed(id, clicked) => {
+                Do::NoteClosed(id, clicked, action) => {
                     if let Some(c) = &session {
                         let (path, name) = ("/org/freedesktop/Notifications", "org.freedesktop.Notifications");
-                        if clicked {
-                            let _ = c.emit_signal(None::<&str>, path, name, "ActionInvoked", &(id, "default"));
+                        if let Some(a) = action {
+                            let _ = c.emit_signal(None::<&str>, path, name, "ActionInvoked", &(id, a));
                         }
                         let _ = c.emit_signal(None::<&str>, path, name, "NotificationClosed", &(id, if clicked { 2u32 } else { 1 }));
                     }
@@ -180,15 +185,16 @@ impl Notes {
         let hint = |k: &str| hints.get(k).and_then(|v| <&str>::try_from(v).ok()).unwrap_or("").to_owned();
         let icon = [hint("image-path"), app_icon, hint("desktop-entry"), app_name.to_lowercase()].into_iter().find(|s| !s.is_empty()).unwrap_or_default();
         let icon = icon.strip_prefix("file://").unwrap_or(&icon).to_owned();
-        let action = actions.iter().any(|a| a == "default");
-        let _ = self.tx.send(Msg::Note(Note { id, app: app_name, icon, title: summary, body: plain(&body), action }));
+        let flag = |k: &str| hints.get(k).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+        let actions = actions.chunks_exact(2).map(|a| (a[0].clone(), a[1].clone())).collect();
+        let _ = self.tx.send(Msg::Note(Note { id, app: app_name, icon, title: summary, body: plain(&body), actions, keep: !flag("transient"), time: Now::get().clock() }));
         id
     }
     fn close_notification(&self, id: u32) {
         let _ = self.tx.send(Msg::NoteGone(id));
     }
     fn get_capabilities(&self) -> Vec<String> {
-        vec!["body".into(), "actions".into()]
+        vec!["body".into(), "actions".into(), "persistence".into()]
     }
     fn get_server_information(&self) -> (String, String, String, String) {
         ("Fable OS".into(), "Fable".into(), env!("CARGO_PKG_VERSION").into(), "1.2".into())

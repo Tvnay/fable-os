@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Calculator
+GenericName=Calculator
+Comment=Sums, percentages and functions
+Exec=fable-calc
+Icon=fable-calc
+Categories=Utility;Calculator;
+Keywords=sum;maths;percent;
+StartupNotify=true
+StartupWMClass=fable-calc

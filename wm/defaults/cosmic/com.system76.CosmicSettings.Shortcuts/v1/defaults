@@ -102,6 +102,7 @@
     (modifiers: [Super], key: "space"): System(InputSourceSwitch),
     (modifiers: [Super], key: "t"): System(Terminal),
 
+    (modifiers: [Super], key: "n"): Spawn("fable-shell news"),
     (modifiers: [Super], key: "a"): System(AppLibrary),
     (modifiers: [Super], key: "w"): System(WorkspaceOverview),
     (modifiers: [Super], key: "slash"): System(Launcher),

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Install Fable OS
+Comment=Put Fable OS on this computer
+Exec=fable-setup
+Icon=fable-setup
+Categories=System;
+Keywords=install;installer;setup;disk;
+StartupNotify=true
+StartupWMClass=fable-setup

@@ -1,7 +1,9 @@
+mod bluetooth;
 mod conf;
 #[path = "../../shell/src/hw.rs"]
 mod hw;
 mod pages;
+mod places;
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../../shell/src/theme.rs"]
 mod theme;
@@ -20,7 +22,7 @@ struct Ctx {
     /// What the open question is about: the button's id, or how to undo a change to the screen.
     asked: RefCell<Option<Asked>>, slid: Cell<Option<Instant>>, waiting: Cell<bool>, countdown: Timer,
 }
-enum Asked { Button(String), Screen(String, String) }
+enum Asked { Button(String), Screen(String, String), Reply(mpsc::Sender<Option<String>>), Words }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
 fn colours(ui: &App, t: &theme::Theme) {
     let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
@@ -30,6 +32,18 @@ fn colours(ui: &App, t: &theme::Theme) {
     c.set_side_low(of(t.side[2]));
 }
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) { let _ = slint::invoke_from_event_loop(move || { let ctx = CTX.with_borrow(|c| c.clone()); if let Some(c) = ctx { f(&c) } }); }
+
+/// Asks from another thread and waits for the answer. BlueZ gives up after a minute, and so does this.
+pub fn question(a: Ask) -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    on_ui(move |c| c.ask(&a, "Cancel", Asked::Reply(tx)));
+    let said = rx.recv_timeout(Duration::from_secs(55)).ok().flatten();
+    hide_question();
+    said
+}
+/// Shows something that needs no answer.
+pub fn show_words(a: Ask) { on_ui(move |c| c.ask(&a, "Close", Asked::Words)) }
+pub fn hide_question() { on_ui(|c| { let ours = matches!(&*c.asked.borrow(), Some(Asked::Reply(_) | Asked::Words)); if ours { c.answer(false, "") } }) }
 
 fn worker(rx: mpsc::Receiver<Job>) {
     let mut sys = Sys::new();
@@ -141,6 +155,7 @@ impl Ctx {
         self.ui.set_ask_button(a.button.as_str().into());
         self.ui.set_ask_other(other.into());
         self.ui.set_ask_field(a.field.is_some());
+        self.ui.set_ask_name(a.name.into());
         self.ui.set_ask_secret(a.secret);
         self.ui.set_ask(a.title.as_str().into());
         self.ui.invoke_ask_focus(a.field.as_deref().unwrap_or("").into());
@@ -164,6 +179,7 @@ impl Ctx {
         let asked = self.asked.take();
         match asked {
             Some(Asked::Button(id)) if yes => self.send(id, text.into()),
+            Some(Asked::Reply(to)) => { let _ = to.send(yes.then(|| text.to_owned())); }
             Some(Asked::Screen(id, old)) if !yes => {
                 // Going back is not another change to confirm.
                 if let Some(r) = self.rows.borrow_mut().iter_mut().find(|r| r.id == id) { r.pick = old.parse().unwrap_or(0) }
@@ -182,6 +198,10 @@ impl Ctx {
 
 fn main() {
     let arg = std::env::args().nth(1);
+    if let (Some("--language"), Some(code)) = (arg.as_deref(), std::env::args().nth(2)) {
+        if let Err(e) = pages::set_language(&code) { eprintln!("{e}"); std::process::exit(1) }
+        return;
+    }
     let first = arg.as_deref().map_or(Some(2), |a| PAGES.iter().position(|p| p.0 == a));
     let Some(first) = first else { eprintln!("usage: fable-settings [{}]", PAGES.map(|p| p.0).join("|")); std::process::exit(2) };
     if let Err(e) = window(first) { eprintln!("Could not open the window: {e}"); std::process::exit(1) }

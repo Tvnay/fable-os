@@ -1,0 +1,46 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { C, Label, Btn } from "kit.slint";
+export { C }
+export struct Past { sum: string, result: string }
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Fable Calculator"; icon: @image-url("calc.svg"); background: C.page; default-font-size: 13px;
+    preferred-width: 330px; preferred-height: 520px; min-width: 280px; min-height: 430px;
+    in property <string> sum;
+    in property <string> result;
+    in property <bool> wrong;
+    in property <[Past]> past;
+    callback press(string);
+    callback again(int);
+    property <[[string]]> keys: [["C", "(", ")", "÷"], ["7", "8", "9", "×"], ["4", "5", "6", "−"], ["1", "2", "3", "+"], ["%", "0", ".", "="]];
+    property <[string]> more: ["√", "^", "π", "!", "sin(", "cos(", "tan(", "ln(", "log("];
+    forward-focus: f;
+    f := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control { if e.text == "c" { root.press("copy"); return accept; } if e.text == "v" { root.press("paste"); return accept; } if e.text == "q" || e.text == "w" { root.press("quit"); return accept; } return reject; }
+            if e.text == Key.Return || e.text == "=" { root.press("="); return accept; }
+            if e.text == Key.Backspace { root.press("⌫"); return accept; }
+            if e.text == Key.Escape || e.text == Key.Delete { root.press("C"); return accept; }
+            if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+            root.press(e.text); accept
+        }
+        VerticalLayout {
+            x: 0; y: 0; width: root.width; height: root.height; padding: 12px; spacing: 8px;
+            Rectangle {
+                vertical-stretch: 1; min-height: 40px; clip: true;
+                ListView { for p[i] in root.past: Rectangle { height: 40px; background: h.has-hover ? #ffffff10 : transparent; border-radius: 6px;
+                    accessible-role: button; accessible-label: p.sum + " = " + p.result; accessible-action-default => { root.again(i); }
+                    h := TouchArea { clicked => { root.again(i); } }
+                    Label { x: 6px; y: 2px; width: parent.width - 12px; text: p.sum; color: C.dim; font-size: 12px; horizontal-alignment: right; }
+                    Label { x: 6px; y: 19px; width: parent.width - 12px; text: "= " + p.result; horizontal-alignment: right; } } }
+            }
+            Rectangle {
+                height: 76px; clip: true; accessible-role: text; accessible-label: root.sum + ", " + root.result;
+                s := Text { x: min(6px, parent.width - self.width - 6px); width: max(self.preferred-width, parent.width - 12px); y: 4px; text: root.sum == "" ? "0" : root.sum; color: C.text; font-size: root.sum.character-count > 14 ? 22px : 32px; horizontal-alignment: right; }
+                Label { x: 6px; y: 48px; width: parent.width - 12px; height: 24px; text: root.result; color: root.wrong ? #ffb0a8 : C.dim; font-size: 16px; horizontal-alignment: right; }
+            }
+            HorizontalLayout { spacing: 5px; height: 28px; for m in root.more: Btn { horizontal-stretch: 1; width: (root.width - 24px - 40px) / 9; height: 28px; size: 11px; text: m == "sin(" ? "sin" : m == "cos(" ? "cos" : m == "tan(" ? "tan" : m == "ln(" ? "ln" : m == "log(" ? "log" : m; clicked => { root.press(m); f.focus(); } } }
+            for row in root.keys: HorizontalLayout { spacing: 7px; for k in row: Btn { width: (root.width - 24px - 21px) / 4; height: 46px; size: 19px; text: k; strong: k == "="; on: k == "÷" || k == "×" || k == "−" || k == "+"; clicked => { root.press(k); f.focus(); } } }
+        }
+    }
+}

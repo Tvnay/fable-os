@@ -55,6 +55,7 @@ use smithay_client_toolkit::{
     },
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
+use std::os::unix::process::CommandExt as _;
 use std::{
     env, fs,
     os::unix::net::UnixDatagram,
@@ -80,6 +81,8 @@ struct Panel {
     hits: Vec<(Rect, Act)>,
     /// The island without its wave, and the drawing it came from.
     still: Option<(String, Vec<u8>)>,
+    /// Of a dock: 0 when it is up, 1 when it is out of the way.
+    hidden: f32,
 }
 
 /// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
@@ -114,6 +117,8 @@ struct Shell {
     tops: Vec<Top>,
     count: u64,
     main: Option<wl_output::WlOutput>,
+    /// The screen the mouse was last on; panels open there.
+    here: Option<wl_output::WlOutput>,
     seat: Option<wl_seat::WlSeat>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<ThemedPointer>,
@@ -121,8 +126,12 @@ struct Shell {
     /// The widget in the user's hand, and what to add to the mouse's place in it.
     carry: Option<(Kind, (f32, f32))>,
     scrolled: f64,
-    /// 0 when the dock is up, 1 when it is out of the way.
-    hidden: f32,
+    /// The warmth of the screen that the window manager was last told.
+    night: String,
+    /// The screen reader, and what it is saying for the shell.
+    reader: Option<std::process::Child>,
+    voice: Option<std::process::Child>,
+    said: String,
     stepped: Instant,
     minute: u32,
     counting: bool,
@@ -142,9 +151,8 @@ impl Dispatch2<ZcosmicToplevelHandleV1, Shell> for Key {
         let state = match event {
             top::Event::State { state } => state,
             top::Event::Geometry { output, x, y, width, height } => {
-                let here = sh.main.as_ref() == Some(&output);
-                if let Some(w) = sh.ui.wins.iter_mut().find(|w| w.key == self.0 && here) {
-                    w.at = Rect(x as f32, y as f32, width as f32, height as f32);
+                if let Some(w) = sh.ui.wins.iter_mut().find(|w| w.key == self.0) {
+                    (w.at, w.on) = (Rect(x as f32, y as f32, width as f32, height as f32), number(&output));
                 }
                 return;
             }
@@ -161,6 +169,11 @@ impl Dispatch2<ZcosmicToplevelHandleV1, Shell> for Key {
         sh.stepped = Instant::now();
         sh.dirty(&[Kind::Bar, Kind::Dock, Kind::Island]);
     }
+}
+
+/// Tells screens apart.
+fn number(o: &wl_output::WlOutput) -> u32 {
+    o.id().protocol_id()
 }
 
 fn socket() -> PathBuf {
@@ -241,6 +254,8 @@ fn main() {
             places: Ui::read_places(&apps::setting("widget-places")),
             wins: vec![],
             screen: (1366., 768.),
+            on: 0,
+            news: vec![],
             query: String::new(),
             all: false,
             sel: None,
@@ -264,18 +279,23 @@ fn main() {
         tops: vec![],
         count: 0,
         main: None,
+        here: None,
+        night: String::new(),
+        reader: None,
+        voice: None,
+        said: String::new(),
         seat: None,
         keyboard: None,
         pointer: None,
         drag: None,
         carry: None,
         scrolled: 0.,
-        hidden: 0.,
         stepped: Instant::now(),
         minute: 60,
         counting: false,
         exit: false,
     };
+    sh.screen_reader();
     while !sh.exit {
         let late = sh.panels.iter().any(|p| p.ready && p.dirty && p.waiting.is_some());
         if let Err(e) = events.dispatch(late.then_some(SLOW), &mut sh) {
@@ -294,8 +314,24 @@ impl Shell {
         }
     }
 
-    /// Position and size on the screen. Zero means "as wide or high as the screen".
-    fn place(&self, kind: Kind) -> (f32, f32, f32, f32) {
+    fn screen_of(&self, o: &wl_output::WlOutput) -> (f32, f32) {
+        self.outputs.info(o).and_then(|i| i.logical_size).map_or(self.ui.screen, |(w, h)| (w as f32, h as f32))
+    }
+    /// Does something for the screen a panel is on, which may be another than the main one.
+    fn on_screen_of<R>(&mut self, i: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let o = self.panels[i].output.clone();
+        let was = (self.ui.screen, self.ui.on);
+        (self.ui.screen, self.ui.on) = (self.screen_of(&o), number(&o));
+        let r = f(self);
+        (self.ui.screen, self.ui.on) = was;
+        r
+    }
+
+    /// Position and size of a panel on its screen. Zero means "as wide or high as the screen".
+    fn place(&mut self, i: usize) -> (f32, f32, f32, f32) {
+        self.on_screen_of(i, |sh| sh.place_here(sh.panels[i].kind, sh.panels[i].hidden))
+    }
+    fn place_here(&self, kind: Kind, hidden: f32) -> (f32, f32, f32, f32) {
         let (w, h) = self.ui.screen;
         match kind {
             Kind::Wallpaper | Kind::Outside => (0., 0., 0., 0.),
@@ -309,7 +345,7 @@ impl Shell {
                 let s = self.ui.slab();
                 let (dw, dh) = (s.0 + 2. * DOCK_SIDE, s.1 + DOCK_TOP + DOCK_GAP);
                 // Two pixels stay on screen to notice the mouse.
-                ((w - dw) / 2., h - dh + self.hidden * (dh - 2.), dw, dh)
+                ((w - dw) / 2., h - dh + hidden * (dh - 2.), dw, dh)
             }
             Kind::Start => {
                 let (sw, sh) = self.ui.start_size();
@@ -317,6 +353,7 @@ impl Shell {
                 ((w - sw) / 2., BAR + ((floor - BAR - sh) / 2.).max(6.), sw, sh)
             }
             Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, CENTRE.1),
+            Kind::News => (w - panels::NEWS - 10., BAR + 8., panels::NEWS, self.ui.news_height()),
             Kind::Menu => {
                 let mh = self.ui.menu_height();
                 let (x, y) = self.ui.menu_at;
@@ -325,15 +362,24 @@ impl Shell {
         }
     }
 
-    fn settle(&self, p: &Panel) {
-        let (x, y, w, h) = self.place(p.kind);
+    fn settle(&mut self, i: usize) {
+        let ((x, y, w, h), screen) = (self.place(i), self.screen_of(&self.panels[i].output));
+        let p = &self.panels[i];
         p.layer.set_size(w.round() as u32, h.round() as u32);
         if !matches!(p.kind, Kind::Wallpaper | Kind::Bar | Kind::Outside) {
             // Panels are cut off at the right and bottom of the screen, unless they hang from that edge.
-            let below = self.ui.screen.1 - y - h;
+            let below = screen.1 - y - h;
             p.layer.set_margin(y.round() as i32, 0, if p.kind == Kind::Dock { below.round() as i32 } else { 0 }, x.round() as i32);
         }
         p.layer.commit();
+    }
+
+    fn settle_all(&mut self, which: impl Fn(&Panel) -> bool) {
+        for i in 0..self.panels.len() {
+            if which(&self.panels[i]) {
+                self.settle(i);
+            }
+        }
     }
 
     fn add(&mut self, kind: Kind, output: &wl_output::WlOutput) {
@@ -343,7 +389,7 @@ impl Shell {
             Kind::Clock | Kind::Calendar | Kind::Weather => Layer::Bottom,
             // Panels on the top level get clear glass, the ones above it frosted glass.
             Kind::Island if self.ui.style.glass == "frosted" => Layer::Overlay,
-            Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre => Layer::Top,
+            Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre | Kind::News => Layer::Top,
             Kind::Start | Kind::Menu => Layer::Overlay,
         };
         let name = format!("fable-{}", format!("{kind:?}").to_lowercase());
@@ -359,16 +405,16 @@ impl Shell {
             Kind::Outside => 0,
             _ => -1,
         });
-        if matches!(kind, Kind::Start | Kind::Centre | Kind::Menu) {
+        if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu) {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
         let see_through = matches!(kind, Kind::Wallpaper | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
         let glass = self.glass.as_ref().filter(|_| !see_through).map(|g| g.get_background_effect(layer.wl_surface(), &self.qh, Quiet));
         let SurfaceKind::Wlr(wlr) = layer.kind() else { return };
         let corners = self.corners.as_ref().filter(|_| !see_through).map(|c| c.get_corner_radius_layer(wlr, &self.qh, Quiet));
-        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None };
-        self.settle(&p);
+        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None, hidden: 0. };
         self.panels.push(p);
+        self.settle(self.panels.len() - 1);
     }
 
     /// Adds or removes the widgets, whichever the settings and the weather ask for.
@@ -385,12 +431,8 @@ impl Shell {
     }
 
     fn take_screen(&mut self, output: wl_output::WlOutput) {
-        if let Some((w, h)) = self.outputs.info(&output).and_then(|i| i.logical_size) {
-            self.ui.screen = (w as f32, h as f32);
-        }
-        for k in [Kind::Bar, Kind::Dock, Kind::Island] {
-            self.add(k, &output);
-        }
+        (self.ui.screen, self.ui.on) = (self.screen_of(&output), number(&output));
+        self.add(Kind::Island, &output);
         self.main = Some(output);
         self.show_widgets();
     }
@@ -407,15 +449,27 @@ impl Shell {
     fn toggle(&mut self, kind: Kind) {
         let was = self.ui.open.contains(&kind);
         self.close();
-        let (false, Some(main)) = (was, self.main.clone()) else { return };
+        let (false, Some(here)) = (was, self.here.clone().or(self.main.clone())) else { return };
         if kind == Kind::Start {
             self.ui.query.clear();
             (self.ui.all, self.ui.sel, self.ui.scroll) = (false, None, 0);
             self.ui.apps.scan();
         }
         self.ui.open.push(kind);
-        self.add(Kind::Outside, &main);
-        self.add(kind, &main);
+        self.said.clear();
+        match kind {
+            Kind::Start => self.say("Apps. Type to search, or use the arrow keys."),
+            Kind::Centre => self.say("Control centre. Settings has all of this for the keyboard."),
+            Kind::News => {
+                let all: Vec<String> = self.ui.news.iter().map(|n| format!("{}. {}", n.title, n.body)).collect();
+                self.say(&if all.is_empty() { "No notifications".into() } else { format!("Notifications. {}", all.join(". ")) });
+            }
+            _ => {}
+        }
+        for o in self.outputs.outputs().collect::<Vec<_>>() {
+            self.add(Kind::Outside, &o);
+        }
+        self.add(kind, &here);
         self.dirty(&[Kind::Bar]);
     }
 
@@ -436,8 +490,8 @@ impl Shell {
         let until = Instant::now() + Duration::from_secs_f32(secs);
         if let Some((Flash::Note(old), _)) = self.ui.flash.replace((f, until)) {
             let same = matches!(&self.ui.flash, Some((Flash::Note(n), _)) if n.id == old.id);
-            if !same {
-                let _ = self.to.send(Do::NoteClosed(old.id, false));
+            if !same && !old.keep {
+                let _ = self.to.send(Do::NoteClosed(old.id, false, None));
             }
         }
         let _ = self.handle.insert_source(Timer::from_deadline(until), move |_, _, sh| {
@@ -451,12 +505,74 @@ impl Shell {
 
     fn unflash(&mut self, clicked: bool) {
         if let Some((Flash::Note(n), _)) = self.ui.flash.take() {
-            let _ = self.to.send(Do::NoteClosed(n.id, clicked && n.action));
-            if clicked && let Some(id) = self.ui.apps.of_window(&n.app).map(|a| a.id.clone()) {
-                self.show_app(&id);
+            if clicked {
+                self.finish(n, "default");
+            } else if !n.keep {
+                let _ = self.to.send(Do::NoteClosed(n.id, false, None));
             }
         }
         self.wake_island();
+    }
+
+    /// The person chose something for a notification. "" only takes it away.
+    fn finish(&mut self, n: Note, action: &str) {
+        self.ui.news.retain(|o| o.id != n.id);
+        self.news_changed();
+        let known = n.actions.iter().any(|a| a.0 == action);
+        let _ = self.to.send(Do::NoteClosed(n.id, true, known.then(|| action.to_owned())));
+        // Without an action of its own, a click shows the app.
+        if (action == "default" || action == "open") && let Some(id) = self.ui.apps.of_window(&n.app).map(|a| a.id.clone()) {
+            self.show_app(&id);
+        }
+    }
+    fn news_changed(&mut self) {
+        self.settle_all(|p| p.kind == Kind::News);
+        self.dirty(&[Kind::News, Kind::Bar]);
+    }
+
+    /// Starts or stops the screen reader, as the setting says.
+    fn screen_reader(&mut self) {
+        let on = apps::setting("screen-reader") == "on";
+        if on && self.reader.is_none() {
+            self.reader = std::process::Command::new("fable-speak").spawn().inspect_err(|e| eprintln!("fable-shell: fable-speak: {e}")).ok();
+        } else if !on {
+            self.hush();
+            if let Some(mut r) = self.reader.take() {
+                let _ = r.kill();
+                let _ = r.wait();
+            }
+        }
+    }
+    fn hush(&mut self) {
+        if let Some(mut v) = self.voice.take() {
+            let _ = v.kill();
+            let _ = v.wait();
+        }
+    }
+    /// The shell's panels are drawings, so it says itself what is on them.
+    fn say(&mut self, text: &str) {
+        if self.reader.is_none() || text.is_empty() || text == self.said {
+            return;
+        }
+        self.hush();
+        self.said = text.into();
+        self.voice = std::process::Command::new("fable-speak").args(["say", text]).process_group(0).spawn().ok();
+    }
+
+    /// Warmer colours in the hours the person chose. The window manager follows this file.
+    fn night_light(&mut self, hour: u32) {
+        let hours = apps::setting("night-hours");
+        let (from, to) = hours.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).unwrap_or((20, 6));
+        let on = apps::setting("night-light") == "on" && is_night(hour, from, to);
+        let warm = if on { apps::setting("night-warmth").parse().unwrap_or(50.0f32).clamp(0., 100.) / 100. } else { 0. };
+        let text = format!("{warm:?}");
+        if text != self.night {
+            let dir = apps::config().join("cosmic/com.system76.CosmicComp/v1");
+            if let Err(e) = fs::create_dir_all(&dir).and_then(|_| fs::write(dir.join("night_light"), &text)) {
+                eprintln!("fable-shell: cannot change the night light: {e}");
+            }
+            self.night = text;
+        }
     }
 
     fn wake_island(&mut self) {
@@ -504,6 +620,7 @@ impl Shell {
         }
         if now.minute != self.minute {
             self.minute = now.minute;
+            self.night_light(now.hour);
             self.dirty(&[Kind::Bar, Kind::Clock, Kind::Calendar]);
             let _ = self.to.send(Do::Look);
         }
@@ -536,9 +653,26 @@ impl Shell {
                 self.show_widgets();
                 self.dirty(&[Kind::Weather]);
             }
-            Msg::Note(n) if self.ui.quiet => drop(self.to.send(Do::NoteClosed(n.id, false))),
-            Msg::Note(n) => self.flash(Flash::Note(n)),
+            Msg::Note(n) => {
+                if n.keep {
+                    self.ui.news.retain(|o| o.id != n.id);
+                    self.ui.news.insert(0, n.clone());
+                    // Enough for a day; the app of the oldest hears that nobody looked.
+                    for old in self.ui.news.drain(self.ui.news.len().min(50)..) {
+                        let _ = self.to.send(Do::NoteClosed(old.id, false, None));
+                    }
+                    self.news_changed();
+                }
+                if !self.ui.quiet {
+                    self.say(&format!("{}. {}. {}", n.app, n.title, n.body));
+                    self.flash(Flash::Note(n));
+                } else if !n.keep {
+                    let _ = self.to.send(Do::NoteClosed(n.id, false, None));
+                }
+            }
             Msg::NoteGone(id) => {
+                self.ui.news.retain(|n| n.id != id);
+                self.news_changed();
                 if matches!(&self.ui.flash, Some((Flash::Note(n), _)) if n.id == id) {
                     self.unflash(false);
                 }
@@ -548,6 +682,15 @@ impl Shell {
                 match word {
                     "start" => self.toggle(Kind::Start),
                     "centre" => self.act(Act::Centre, (0., 0.)),
+                    "say" => {
+                        self.said.clear();
+                        self.say(rest);
+                    }
+                    "speak" => {
+                        apps::save("screen-reader", &[if self.reader.is_some() { "off" } else { "on" }.to_owned()]);
+                        self.screen_reader();
+                    }
+                    "news" => self.act(Act::News, (0., 0.)),
                     "volume-up" => self.volume(self.ui.sys.volume + 0.05),
                     "volume-down" => self.volume(self.ui.sys.volume - 0.05),
                     "mute" => {
@@ -586,7 +729,9 @@ impl Shell {
                         self.ui.cell_size = apps::dock_size();
                         self.ui.accent = format!("#{:06x}", theme::current().accent);
                         self.ui.places = Ui::read_places(&apps::setting("widget-places"));
-                        self.panels.iter().filter(|p| WIDGETS.contains(&p.kind)).for_each(|p| self.settle(p));
+                        self.settle_all(|p| WIDGETS.contains(&p.kind));
+                        self.night_light(Now::get().hour);
+                        self.screen_reader();
                         let style = Style::load();
                         if style != self.ui.style {
                             // Another kind of glass needs another level, so the island is made anew.
@@ -604,7 +749,7 @@ impl Shell {
                     }
                     "shot" => {
                         let name = rest.rsplit('/').next().unwrap_or(rest).to_owned();
-                        self.flash(Flash::Note(Note { id: 0, app: String::new(), icon: rest.into(), title: "Screenshot saved".into(), body: name, action: false }))
+                        self.flash(Flash::Note(Note { id: 0, app: String::new(), icon: rest.into(), title: "Screenshot saved".into(), body: name, actions: vec![], keep: false, time: String::new() }))
                     }
                     _ => eprintln!("fable-shell: unknown command {word}"),
                 }
@@ -656,7 +801,7 @@ impl Shell {
                         item("", Act::Nothing),
                         item("System Settings…", Act::Run("exec fable-settings")),
                         item("Wallpaper…", Act::Run("exec fable-settings appearance")),
-                        item("Task Manager", Act::Run("exec plasma-systemmonitor")),
+                        item("Task Manager", Act::Run("exec fable-monitor")),
                         item("", Act::Nothing),
                         item("Lock Screen", Act::Run(LOCK)),
                         item("Sleep", Act::Run(SLEEP)),
@@ -670,6 +815,31 @@ impl Shell {
             Act::Centre => {
                 self.toggle(Kind::Centre);
                 let _ = self.to.send(Do::Look);
+            }
+            Act::News => {
+                self.ui.scroll = 0;
+                self.toggle(Kind::News);
+            }
+            Act::ClearNews => {
+                for n in std::mem::take(&mut self.ui.news) {
+                    let _ = self.to.send(Do::NoteClosed(n.id, true, None));
+                }
+                self.close();
+            }
+            Act::Note(id, action) => {
+                let shown = matches!(&self.ui.flash, Some((Flash::Note(n), _)) if n.id == id);
+                let flash = if shown { self.ui.flash.take() } else { None };
+                let note = self.ui.news.iter().find(|n| n.id == id).cloned().or(match flash {
+                    Some((Flash::Note(n), _)) => Some(n),
+                    _ => None,
+                });
+                if let Some(n) = note {
+                    self.finish(n, &action);
+                }
+                if !action.is_empty() {
+                    self.close();
+                }
+                self.wake_island();
             }
             Act::Island => {
                 self.ui.big = !self.ui.big;
@@ -717,7 +887,13 @@ impl Shell {
             Act::Screenshot => {
                 self.close();
                 // The panel needs a moment to leave the screen.
-                run(r#"sleep .3; d=$(xdg-user-dir PICTURES 2>/dev/null || echo "$HOME"); f="$d/Screenshot $(date '+%F %H-%M-%S').png"; grim "$f" && exec fable-shell shot "$f""#);
+                let here = self.here.clone().or(self.main.clone());
+                let on = here.as_ref().map_or(0, number);
+                let name = here.and_then(|o| self.outputs.info(&o)?.name).unwrap_or_default();
+                let mut wins: Vec<&Win> = self.ui.wins.iter().filter(|w| !w.minimised && w.at.2 > 0. && w.on == on).collect();
+                wins.sort_unstable_by_key(|w| std::cmp::Reverse(w.last));
+                let places: String = wins.iter().map(|w| format!(" {},{},{},{}", w.at.0, w.at.1, w.at.2, w.at.3)).collect();
+                run(&format!("sleep .3; exec fable-shot '{name}'{places}"));
             }
             Act::Wifi => {
                 self.ui.sys.wifi = !self.ui.sys.wifi;
@@ -747,7 +923,7 @@ impl Shell {
             }
             Act::Volume | Act::Bright => {
                 let t = slider(&a);
-                let v = ((at.0 - self.place(Kind::Centre).0 - t.0) / t.2).clamp(0., 1.);
+                let v = ((at.0 - self.panels.iter().position(|p| p.kind == Kind::Centre).map_or(0., |i| self.place(i).0) - t.0) / t.2).clamp(0., 1.);
                 if a == Act::Volume {
                     (self.ui.sys.volume, self.ui.sys.muted) = (v, false);
                     let _ = self.to.send(Do::Volume(v));
@@ -812,10 +988,32 @@ impl Shell {
     }
 
     fn resize_dock(&mut self) {
-        if let Some(p) = self.panels.iter().find(|p| p.kind == Kind::Dock) {
-            self.settle(p);
-        }
+        self.settle_all(|p| p.kind == Kind::Dock);
         self.dirty(&[Kind::Dock, Kind::Bar]);
+    }
+
+    /// What a control is called, for the screen reader.
+    fn name_of(&self, a: &Act) -> Option<String> {
+        let on = |name: &str, on: bool| format!("{name}, {}", if on { "on" } else { "off" });
+        Some(match a {
+            Act::Task(id) | Act::Launch(id) => self.ui.apps.get(id).map(|a| a.name.clone())?,
+            Act::Start => "Apps".into(),
+            Act::FableMenu => "Fable menu".into(),
+            Act::Centre => "Control centre".into(),
+            Act::News => "Date and notifications".into(),
+            Act::Island => "Dynamic Island".into(),
+            Act::Wifi => on("Wi-Fi", self.ui.sys.wifi),
+            Act::Bluetooth => on("Bluetooth", self.ui.sys.bluetooth),
+            Act::Focus => on("Focus", self.ui.quiet),
+            Act::Mode(m) => m.name().into(),
+            Act::Volume => format!("Volume, {} percent", (self.ui.sys.volume * 100.).round()),
+            Act::Bright => format!("Brightness, {} percent", (self.ui.sys.bright? * 100.).round()),
+            Act::Mute => on("Mute", self.ui.sys.muted),
+            Act::Screenshot => "Screenshot".into(),
+            Act::Player(p) => (*p).into(),
+            Act::ClearNews => "Clear all".into(),
+            _ => self.ui.menu.iter().find(|m| m.1 == *a).map(|m| m.0.clone())?,
+        })
     }
 
     fn windows_changed(&mut self, ext: &ExtForeignToplevelHandleV1) {
@@ -834,8 +1032,7 @@ impl Shell {
     fn step(&mut self) {
         let dt = self.stepped.elapsed().as_secs_f32().min(0.05);
         self.stepped = Instant::now();
-        let dock = self.panels.iter().find(|p| p.kind == Kind::Dock);
-        let over = dock.is_some_and(|p| p.ptr.is_some());
+        let over = self.panels.iter().any(|p| p.kind == Kind::Dock && p.ptr.is_some());
         let toward = |v: &mut f32, goal: f32, rate: f32| {
             let old = *v;
             *v += (goal - *v) * (1. - (-rate * dt).exp());
@@ -847,8 +1044,13 @@ impl Shell {
         if toward(&mut self.ui.near, over as u8 as f32, 18.) {
             self.dirty(&[Kind::Dock]);
         }
-        let covered = !over && self.ui.wins.iter().any(|w| (w.covers || w.fullscreen) && !w.minimised);
-        if toward(&mut self.hidden, covered as u8 as f32, 14.) {
+        let mut moved = false;
+        for p in self.panels.iter_mut().filter(|p| p.kind == Kind::Dock) {
+            let on = number(&p.output);
+            let covered = p.ptr.is_none() && self.ui.wins.iter().any(|w| (w.covers || w.fullscreen) && !w.minimised && w.on == on);
+            moved |= toward(&mut p.hidden, covered as u8 as f32, 14.);
+        }
+        if moved {
             self.resize_dock();
         }
         let goal = self.ui.island_goal();
@@ -893,7 +1095,9 @@ impl Shell {
         let (w, h) = p.size;
         let (kind, k) = (p.kind, p.scale as u32);
         let mut shaded = false;
-        let mut scene = self.ui.scene(kind, (w as f32, h as f32), p.ptr);
+        let (ptr, hidden, on) = (p.ptr, p.hidden, number(&p.output));
+        let mut scene = self.on_screen_of(i, |sh| sh.ui.scene(kind, (w as f32, h as f32), ptr));
+        let p = &mut self.panels[i];
         let (pw, ph) = ((w * k) as i32, (h * k) as i32);
         let Ok((buffer, canvas)) = self.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else {
             return eprintln!("fable-shell: no memory to draw {kind:?}");
@@ -935,7 +1139,7 @@ impl Shell {
             Kind::Bar => (0, 0, 0, 0),
             Kind::Dock => (21, DOCK_TOP as i32, DOCK_SIDE as i32, DOCK_GAP as i32),
             Kind::Start => (34, 0, 0, 0),
-            Kind::Centre => (panels::PANE as i32, 0, 0, 0),
+            Kind::Centre | Kind::News => (panels::PANE as i32, 0, 0, 0),
             Kind::Menu => (14, 0, 0, 0),
             Kind::Island => ((self.ui.size.1 / 2.).min(30.) as i32, 0, 0, 0),
             _ => (28, 0, 0, 0),
@@ -959,7 +1163,7 @@ impl Shell {
         // Clicks beside the island and above the dock belong to what is underneath.
         let own = match kind {
             Kind::Island => Some(self.ui.island_rect()),
-            Kind::Dock if self.hidden < 0.5 => Some(Rect(side as f32, top as f32, gw as f32, (gh + below) as f32)),
+            Kind::Dock if hidden < 0.5 => Some(Rect(side as f32, top as f32, gw as f32, (gh + below) as f32)),
             _ => None,
         };
         let s = p.layer.wl_surface();
@@ -980,7 +1184,7 @@ impl Shell {
         if kind == Kind::Dock && let Some(m) = &self.manager {
             // A minimised window is poured into its own icon.
             for t in &mut self.tops {
-                let app = self.ui.wins.iter().find(|w| w.key == t.key).map(|w| &w.app);
+                let app = self.ui.wins.iter().find(|w| w.key == t.key && w.on == on).map(|w| &w.app);
                 let at = p.hits.iter().find(|h| matches!(&h.1, Act::Task(id) if Some(id) == app)).map(|h| h.0);
                 let (Some(r), Some(c)) = (at, &t.cosmic) else { continue };
                 let icon = [r.0 as i32 + 5, r.1 as i32 + 14, r.2 as i32 - 10, r.3 as i32 - 14 - DOCK_GAP as i32];
@@ -1040,8 +1244,16 @@ impl Shell {
             let (row, rows) = (s / cols, self.ui.rows());
             self.ui.scroll = self.ui.scroll.clamp((row + 1).saturating_sub(rows), row);
         }
+        if let Some(name) = self.ui.sel.and_then(|s| self.ui.shown().get(s).map(|a| a.name.clone())) {
+            self.say(&name);
+        }
         self.dirty(&[Kind::Start]);
     }
+}
+
+/// Whether an hour is between two others, also across midnight.
+fn is_night(hour: u32, from: u32, to: u32) -> bool {
+    if from <= to { (from..to).contains(&hour) } else { hour >= from || hour < to }
 }
 
 /// Average brightness of the wallpaper in 32 by 18 fields.
@@ -1069,7 +1281,10 @@ impl PointerHandler for Shell {
             let Some(i) = self.panels.iter().position(|p| *p.layer.wl_surface() == e.surface) else { continue };
             let kind = self.panels[i].kind;
             let pos = (e.position.0 as f32, e.position.1 as f32);
-            let origin = self.place(kind);
+            let origin = self.place(i);
+            if matches!(e.kind, PointerEventKind::Enter { .. }) {
+                self.here = Some(self.panels[i].output.clone());
+            }
             let at = (origin.0 + pos.0, if kind == Kind::Outside { BAR } else { origin.1 } + pos.1);
             match e.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
@@ -1083,15 +1298,19 @@ impl PointerHandler for Shell {
                     if let Some((_, from)) = self.carry.filter(|c| c.0 == kind) {
                         self.ui.places.retain(|p| p.0 != kind);
                         self.ui.places.push((kind, (from.0 + pos.0, from.1 + pos.1)));
-                        self.settle(&self.panels[i]);
+                        self.settle(i);
                         continue;
                     }
                     let p = &mut self.panels[i];
                     let hover = |q: Option<(f32, f32)>| q.and_then(|q| p.hits.iter().position(|h| h.0.has(q)));
                     // Only the dock follows the mouse; the rest changes when another button is under it.
                     let changed = hover(p.ptr) != hover(Some(pos));
+                    let under = p.hits.iter().find(|h| h.0.has(pos)).map(|h| h.1.clone()).filter(|_| changed);
                     p.ptr = Some(pos);
                     p.dirty |= changed || kind == Kind::Dock;
+                    if let Some(name) = under.and_then(|a| self.name_of(&a)) {
+                        self.say(&name);
+                    }
                     if let Some(a) = self.drag.clone() {
                         self.act(a, at);
                     }
@@ -1116,7 +1335,7 @@ impl PointerHandler for Shell {
                             }
                         }
                         // Between two controls there is nothing to hold on to.
-                        (_, None) if kind == Kind::Centre => self.close(),
+                        (_, None) if matches!(kind, Kind::Centre | Kind::News) => self.close(),
                         (0x110, Some(a)) => self.act(a, at),
                         (0x111, Some(a)) => self.context(a, at),
                         // The middle button opens another window.
@@ -1139,14 +1358,14 @@ impl PointerHandler for Shell {
                         }
                     }
                 }
-                PointerEventKind::Axis { vertical, .. } if kind == Kind::Start => {
+                PointerEventKind::Axis { vertical, .. } if matches!(kind, Kind::Start | Kind::News) => {
                     self.scrolled += vertical.absolute;
                     let rows = (self.scrolled / 15.).trunc();
                     if rows != 0. {
                         self.scrolled = 0.;
                         self.ui.scroll = self.ui.scroll.saturating_add_signed(rows.signum() as isize);
                         self.ui.sel = None;
-                        self.dirty(&[Kind::Start]);
+                        self.dirty(&[kind]);
                     }
                 }
                 _ => {}
@@ -1202,7 +1421,7 @@ impl ForeignToplevelListHandler for Shell {
         let key = self.count as u32;
         let cosmic = self.info.as_ref().map(|i| i.get_cosmic_toplevel(&ext, qh, Key(key)));
         self.tops.push(Top { key, ext: ext.clone(), cosmic, icon: [0; 4] });
-        self.ui.wins.push(Win { key, app: String::new(), title: String::new(), active: false, minimised: false, covers: false, fullscreen: false, last: self.count, at: Rect(0., 0., 0., 0.) });
+        self.ui.wins.push(Win { key, app: String::new(), title: String::new(), active: false, minimised: false, covers: false, fullscreen: false, last: self.count, at: Rect(0., 0., 0., 0.), on: 0 });
         self.windows_changed(&ext);
     }
     fn update_toplevel(&mut self, _: &Connection, _: &QueueHandle<Self>, ext: ExtForeignToplevelHandleV1) {
@@ -1254,29 +1473,31 @@ impl OutputHandler for Shell {
         &mut self.outputs
     }
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
-        self.add(Kind::Wallpaper, &output);
+        for k in [Kind::Wallpaper, Kind::Bar, Kind::Dock] {
+            self.add(k, &output);
+        }
         if self.main.is_none() {
             self.take_screen(output);
         }
     }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let size = self.outputs.info(&output).and_then(|i| i.logical_size).map(|(w, h)| (w as f32, h as f32));
-        if let (Some(size), true) = (size, self.main.as_ref() == Some(&output) && size != Some(self.ui.screen)) {
+        let Some(size) = size else { return };
+        if self.main.as_ref() == Some(&output) && size != self.ui.screen {
             self.ui.screen = size;
             self.close();
-            for p in &mut self.panels {
-                p.dirty = true;
-            }
-            for p in &self.panels {
-                self.settle(p);
-            }
         }
+        self.panels.iter_mut().filter(|p| p.output == output).for_each(|p| p.dirty = true);
+        self.settle_all(|p| p.output == output);
     }
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        if !self.ui.open.is_empty() {
+            self.close();
+        }
         self.panels.retain(|p| p.output != output);
+        self.here = self.here.take().filter(|h| *h != output);
         if self.main.as_ref() == Some(&output) {
             self.main = None;
-            self.ui.open.clear();
             if let Some(next) = self.outputs.outputs().find(|o| *o != output) {
                 self.take_screen(next);
             }
@@ -1297,3 +1518,13 @@ impl ProvidesRegistryState for Shell {
 }
 delegate_registry!(Shell);
 delegate_dispatch2!(Shell);
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn night_crosses_midnight() {
+        let on = |h| super::is_night(h, 20, 6);
+        assert_eq!([19, 20, 23, 0, 5, 6].map(on), [false, true, true, true, true, false]);
+        assert!((0..24).all(|h| super::is_night(h, 0, 24)));
+    }
+}

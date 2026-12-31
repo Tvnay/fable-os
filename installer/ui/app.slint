@@ -1,0 +1,161 @@
+import { LineEdit, ListView, ProgressIndicator, Palette } from "std-widgets.slint";
+
+export struct Row { title: string, sub: string, locked: bool }
+
+component Label inherits Text { color: #ffffff; font-size: 13px; vertical-alignment: center; overflow: elide; }
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 34px; width: max(96px, l.preferred-width + 34px); border-radius: 10px;
+    background: strong ? (t.has-hover ? #b85dbe : #a04ba6) : t.has-hover ? #ffffff38 : #ffffff24;
+    opacity: enabled ? 1 : 0.4;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
+    l := Label { x: 0; width: 100%; height: 100%; text: root.text; horizontal-alignment: center; font-weight: 600; }
+    f := FocusScope { enabled: root.enabled; key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.clicked(); return accept; } reject } }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component Field inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <bool> secret;
+    in property <string> hint;
+    callback edited(string);
+    callback accepted();
+    public function take-focus() { e.focus(); }
+    spacing: 12px; height: 32px;
+    Label { text: root.label; width: 150px; horizontal-alignment: right; }
+    e := LineEdit { text <=> root.text; input-type: root.secret ? InputType.password : InputType.text; placeholder-text: root.hint; accessible-label: root.label; edited(t) => { root.edited(t); } accepted => { root.accepted(); } }
+}
+
+export component App inherits Window {
+    title: "Install Fable OS"; icon: @image-url("trident.svg");
+    preferred-width: 820px; preferred-height: 560px; min-width: 680px; min-height: 480px;
+    background: #1e1e21; default-font-size: 13px;
+
+    in-out property <int> page;          // 0 language, 1 keyboard, 2 time zone, 3 Wi-Fi, 4 disk, 5 person, 6 check, 7 working, 8 done, 9 failed
+    in property <[Row]> rows;
+    in-out property <int> picked: -1;
+    in property <string> said;
+    in property <bool> busy;
+    in property <float> done;
+    in property <string> summary;
+    in property <bool> erases;
+    in property <string> joined;
+    in-out property <string> person;
+    in-out property <string> login;
+    in-out property <string> password;
+    in-out property <string> again;
+    in-out property <string> host;
+    in-out property <string> wifi-password;
+    property <bool> understood;
+    callback search(string);
+    callback pick(int);
+    callback next();
+    callback back();
+    callback named(string);
+    callback join();
+    callback look-again();
+    callback restart();
+    callback quit();
+
+    property <[string]> steps: ["Language", "Keyboard", "Time zone", "Wi-Fi", "Disk", "You", "Check"];
+    property <[string]> titles: ["Welcome to Fable OS", "Your keyboard", "Where are you?", "Wi-Fi", "Where should Fable OS go?", "Who are you?", "Is everything right?", "Installing Fable OS", "Fable OS is installed", "This did not work"];
+    property <[string]> words: ["Choose your language. Apps use it; Fable's own windows speak English for now.", "Choose the layout, then try some keys in the field.", "Choose the city in your time zone.", "Optional: Fable OS installs without the internet. The new system remembers a network you join now.", "Nothing is changed until the last step.", "This is the first account. It may change the system.", "The next step changes the disk and cannot be undone.", "You can leave this window open and look around. Do not switch the computer off.", "Take the USB stick out when the screen goes dark.", ""];
+    property <bool> listed: page <= 4;
+    changed page => { find.text = ""; understood = false; if page <= 2 { find.focus(); } if page == 5 { who.take-focus(); } }
+    init => { Palette.color-scheme = ColorScheme.dark; find.focus(); }
+
+    HorizontalLayout {
+        Rectangle {
+            width: 190px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+            VerticalLayout {
+                padding: 20px; spacing: 6px; alignment: start;
+                HorizontalLayout { spacing: 10px; Image { source: @image-url("trident.svg"); width: 26px; height: 26px; colorize: #f6c64a; } Label { text: "Fable OS"; font-size: 17px; font-weight: 700; } }
+                Rectangle { height: 14px; }
+                for s[i] in root.steps: HorizontalLayout {
+                    spacing: 10px; height: 26px; opacity: i == root.page || i < root.page ? 1 : 0.6;
+                    VerticalLayout { alignment: center; Rectangle { width: 9px; height: 9px; border-radius: 4.5px; background: i < root.page ? #f6c64a : i == root.page ? #ffffff : #ffffff50; } }
+                    Label { text: s; font-weight: i == root.page ? 700 : 400; }
+                }
+            }
+        }
+        VerticalLayout {
+            padding: 26px; spacing: 12px;
+            Label { text: root.titles[root.page]; font-size: 23px; font-weight: 700; height: 30px; }
+            Text { text: root.words[root.page]; color: #c9c9d1; wrap: word-wrap; font-size: 13px; }
+            find := LineEdit { visible: root.page <= 2; height: root.page <= 2 ? 30px : 0px; placeholder-text: "Search"; accessible-label: "Search"; edited(t) => { root.search(t); }
+                accepted => { if root.picked >= 0 { root.next(); } }
+                key-pressed(e) => {
+                    if e.text == Key.DownArrow { root.pick(min(root.rows.length - 1, root.picked + 1)); return accept; }
+                    if e.text == Key.UpArrow { root.pick(max(0, root.picked - 1)); return accept; }
+                    reject
+                } }
+            if root.listed: Rectangle {
+                vertical-stretch: 1; background: #ffffff0d; border-radius: 12px; clip: true;
+                list := ListView {
+                    property <int> at: root.picked; changed at => { if self.at >= 0 { list.ensure-row-visible(self.at, ScrollBehavior.instant); } }
+                    property <int> many: root.rows.length; changed many => { if root.picked >= 0 { list.ensure-row-visible(root.picked, ScrollBehavior.instant); } }
+                    for r[i] in root.rows: Rectangle {
+                        height: r.sub == "" ? 32px : 58px; background: i == root.picked ? #a04ba6 : t.has-hover ? #ffffff14 : transparent;
+                        accessible-role: list-item; accessible-label: r.title; accessible-description: r.sub; accessible-item-selected: i == root.picked; accessible-action-default => { root.pick(i); }
+                        VerticalLayout { padding-left: 14px; padding-right: 14px; padding-top: 6px; padding-bottom: 6px; spacing: 2px;
+                            Label { text: r.title; font-weight: r.sub == "" ? 400 : 600; }
+                            if r.sub != "": Label { text: r.sub; font-size: 12px; color: i == root.picked ? #ffffff : #c0c0c9; }
+                        }
+                        t := TouchArea { clicked => { root.pick(i); } double-clicked => { root.pick(i); root.next(); } }
+                    }
+                }
+                if root.rows.length == 0: Label { text: root.page == 3 ? "No networks found" : root.page == 4 ? "No disk found that Fable OS can use" : "Nothing found"; color: #c0c0c9; }
+            }
+            if root.page == 1: LineEdit { height: 30px; placeholder-text: "Type here to try the keyboard"; accessible-label: "Try the keyboard"; }
+            if root.page == 3 && root.picked >= 0 && root.rows[root.picked].locked: LineEdit { height: 30px; input-type: InputType.password; placeholder-text: "Password of " + root.rows[root.picked].title; accessible-label: self.placeholder-text; text <=> root.wifi-password; accepted => { root.join(); } init => { self.focus(); } }
+            if root.page == 3 || root.page == 4: HorizontalLayout { alignment: start; spacing: 10px;
+                if root.page == 3: Btn { text: root.busy ? "Joining…" : "Join"; enabled: root.picked >= 0 && !root.busy; clicked => { root.join(); } }
+                Btn { text: "Look again"; enabled: !root.busy; clicked => { root.look-again(); } }
+            }
+            if root.page == 5: Rectangle { height: 6px; }
+            VerticalLayout {
+                visible: root.page == 5; height: root.page == 5 ? 200px : 0px; spacing: 10px;
+                who := Field { label: "Your name"; text <=> root.person; edited(t) => { root.named(t); } accepted => { root.next(); } }
+                Field { label: "Login name"; text <=> root.login; accepted => { root.next(); } }
+                Field { label: "Password"; secret: true; text <=> root.password; accepted => { root.next(); } }
+                Field { label: "Password again"; secret: true; text <=> root.again; accepted => { root.next(); } }
+                Field { label: "Name of the computer"; text <=> root.host; accepted => { root.next(); } }
+            }
+            if root.page == 6: Rectangle {
+                background: #ffffff0d; border-radius: 12px; height: sum.preferred-height;
+                sum := VerticalLayout { padding: 16px; Text { text: root.summary; color: #ffffff; font-size: 13.5px; wrap: word-wrap; } }
+            }
+            if root.page == 6 && root.erases: HorizontalLayout { spacing: 10px; height: 26px;
+                VerticalLayout { alignment: center; Rectangle {
+                    width: 20px; height: 20px; border-radius: 6px; background: root.understood ? #a04ba6 : #ffffff24; border-width: cf.has-focus ? 2px : 1px; border-color: cf.has-focus ? #ffffff : #ffffff60;
+                    accessible-role: checkbox; accessible-label: "I understand that everything on this disk is erased"; accessible-checkable: true; accessible-checked: root.understood; accessible-action-default => { root.understood = !root.understood; }
+                    if root.understood: Path { width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24; commands: "M4 13L10 19L21 5"; stroke: #ffffff; stroke-width: 2px; }
+                    cf := FocusScope { key-pressed(e) => { if e.text == " " { root.understood = !root.understood; return accept; } reject } }
+                    TouchArea { clicked => { root.understood = !root.understood; } }
+                } }
+                Label { text: "I understand that everything on this disk is erased"; font-weight: 600; TouchArea { clicked => { root.understood = !root.understood; } } }
+            }
+            if root.page == 7: VerticalLayout { spacing: 12px; Rectangle { height: 20px; }
+                Rectangle { height: 8px; border-radius: 4px; background: #ffffff24; clip: true; accessible-role: progress-indicator; accessible-label: root.said; accessible-value: round(root.done * 100) + "%";
+                    Rectangle { x: 0; width: parent.width * root.done; border-radius: 4px; background: #f6c64a; animate width { duration: 300ms; } } }
+                Label { text: root.said + "  " + round(root.done * 100) + "%"; }
+            }
+            if root.page == 9: Text { text: root.said; color: #ffb0a8; wrap: word-wrap; font-size: 13.5px; }
+            if !root.listed: Rectangle { vertical-stretch: 1; }
+            HorizontalLayout {
+                spacing: 10px; height: 34px;
+                Text { horizontal-stretch: 1; text: root.page < 7 ? (root.said != "" ? root.said : root.joined) : ""; color: root.said != "" ? #ffb0a8 : #a9e5b4; wrap: word-wrap; vertical-alignment: center; accessible-role: text; accessible-label: self.text; }
+                if root.page > 0 && root.page < 7: Btn { text: "Back"; clicked => { root.back(); } }
+                if root.page < 6: Btn { text: root.page == 3 && root.joined == "" ? "Skip" : "Continue"; strong: true; enabled: !root.busy && (root.page == 3 || root.page == 5 || root.picked >= 0); clicked => { root.next(); } }
+                if root.page == 6: Btn { text: root.erases ? "Erase and Install" : "Install"; strong: true; enabled: !root.erases || root.understood; clicked => { root.next(); } }
+                if root.page == 9: Btn { text: "Start again"; clicked => { root.back(); } }
+                if root.page == 8 || root.page == 9: Btn { text: "Look around"; clicked => { root.quit(); } }
+                if root.page == 8: Btn { text: "Restart"; strong: true; clicked => { root.restart(); } }
+            }
+        }
+    }
+}

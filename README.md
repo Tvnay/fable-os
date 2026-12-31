@@ -11,12 +11,14 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | [`desktop/`](desktop/) | The same look for people who stay on KDE Plasma: top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
 | [`files/`](files/) | Fable Files, the file manager, in Rust | Any Linux with Wayland |
 | [`terminal/`](terminal/) | Trident, the terminal, in Rust | Any Linux with Wayland |
+| [`apps/`](apps/) | Viewer, music and video player, text editor, calculator, system monitor and the first tour, in Rust | Any Linux with Wayland |
 | [`notes/`](notes/) | Fable Notes and sticky notes, in Rust | Any Linux with Wayland |
 | [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates | The Fable session |
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
 | [`packages/`](packages/) | All of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | Arch. Install `brave-bin` from the AUR first |
-| [`image/`](image/) | The apps and drivers the OS image will contain | Planned |
+| [`installer/`](installer/) | The installer, and going back to the system from before an update | In testing |
+| [`image/`](image/) | Builds the bootable image: `image/build.sh` | In testing |
 
 ## Install
 
@@ -50,4 +52,4 @@ This is an early project, tested on one laptop with Plasma 6.8. Read what the sc
 
 ## Licences
 
-`store/`, `files/`, `settings/`, `terminal/` and `notes/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.
+`store/`, `files/`, `settings/`, `terminal/`, `apps/`, `installer/` and `notes/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.

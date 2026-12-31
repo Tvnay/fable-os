@@ -63,6 +63,14 @@ If power-profiles-daemon has a performance mode, the shell uses its three modes.
 | Balanced | on | schedutil |
 | Plus Ultra | on | performance |
 
+## Sharing the screen
+
+When an app wants to share the screen in a call, `fable-portal` asks which screen or window with `fable-share`, then copies it to PipeWire (`src/cast.rs`). A notification with a Stop button stays for as long as something is shared. It asks every time.
+
+## Screen reader
+
+`Super Alt S` turns `fable-speak` on and off, and so does Accessibility in Fable Settings. It says what has the keyboard in every app that supports accessibility (AT-SPI), and the controls of the bar, dock and Start menu under the mouse. It speaks with espeak-ng in the language of the system. It does not read whole documents; Orca, in Fable Store, does.
+
 ## Not there yet
 
-A list of earlier notifications, buttons in notifications, album covers from the web, panels on more than one screen, and screen reader support.
+Album covers from the web, and working the bar and control centre with the keyboard alone.

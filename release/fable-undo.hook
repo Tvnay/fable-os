@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Upgrade
+Operation = Install
+Operation = Remove
+Type = Package
+Target = *
+
+[Action]
+Description = Keeping the system from before this change...
+When = PreTransaction
+Exec = /usr/lib/fable-os/fable-undo save

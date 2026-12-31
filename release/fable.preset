@@ -1,0 +1,15 @@
+# Services of a new Fable OS. Arch switches everything off by default.
+enable greetd.service
+enable NetworkManager.service
+enable ModemManager.service
+enable bluetooth.service
+enable cups.socket
+enable avahi-daemon.service
+enable power-profiles-daemon.service
+enable upower.service
+enable accounts-daemon.service
+enable systemd-timesyncd.service
+enable systemd-resolved.service
+enable ufw.service
+enable fstrim.timer
+enable paccache.timer

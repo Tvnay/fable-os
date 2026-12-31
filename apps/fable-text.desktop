@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Text
+GenericName=Text Editor
+Comment=Write and change text files
+Exec=fable-text %F
+Icon=fable-text
+Categories=Utility;TextEditor;
+Keywords=text;edit;write;code;
+MimeType=text/plain;text/markdown;text/x-log;text/css;text/csv;text/x-python;text/x-shellscript;application/x-shellscript;text/x-csrc;text/x-chdr;text/rust;text/x-tex;text/javascript;application/javascript;application/json;application/xml;text/xml;application/toml;application/yaml;text/x-readme;
+StartupNotify=true
+StartupWMClass=fable-text

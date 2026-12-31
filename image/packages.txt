@@ -7,7 +7,7 @@ base base-devel linux linux-lts mkinitcpio grub os-prober efibootmgr plymouth su
 pacman-contrib flatpak
 btrfs-progs dosfstools e2fsprogs exfatprogs ntfs-3g cryptsetup
 
-# Hardware. The installer adds nvidia-open and nvidia-utils when the computer has an NVIDIA card
+# Hardware. For new NVIDIA cards, Fable Store has nvidia-open
 linux-firmware linux-firmware-marvell linux-firmware-qlogic amd-ucode intel-ucode fwupd
 mesa vulkan-radeon vulkan-intel vulkan-nouveau intel-media-driver libva-intel-driver
 sof-firmware alsa-ucm-conf alsa-utils pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber
@@ -17,17 +17,18 @@ cups cups-pk-helper system-config-printer gutenprint foomatic-db foomatic-db-gut
 ufw
 
 # Fable's own desktop
-fable-session fable-login fable-files fable-settings fable-notes fable-terminal fable-boot fable-store fable-os
+fable-session fable-login fable-files fable-settings fable-notes fable-terminal fable-apps fable-boot fable-store fable-os fable-release fable-live
+greetd qt6-wayland
 wlr-randr accountsservice
-swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic plasma-integration
+swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic
 
 # Everyday apps
 brave-bin
 libreoffice-fresh
 thunderbird
-okular gwenview vlc vlc-plugins-all kate kcalc ark unrar 7zip
+unrar 7zip
 gvfs-mtp
-simple-scan snapshot partitionmanager plasma-systemmonitor spectacle
+simple-scan snapshot
 fish fastfetch nano git
 
 # Fonts, including Indian, Chinese, Japanese and Korean scripts, emoji and Word documents

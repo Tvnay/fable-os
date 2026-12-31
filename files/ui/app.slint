@@ -1,4 +1,4 @@
-import { LineEdit, ListView } from "std-widgets.slint";
+import { LineEdit, ListView, Palette } from "std-widgets.slint";
 
 export struct Row { icon: image, name: string, stem: string, ending: string, size: string, date: string, dir: bool, picked: bool, faded: bool, label: int }
 export struct Place { name: string, icon: image, drive: bool, mounted: bool, eject: bool, here: bool }
@@ -204,6 +204,7 @@ component Pane inherits Rectangle {
 }
 
 export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: root.pick != "" ? root.pick-title : "Fable Files";
     icon: @image-url("files.svg");
     background: C.page;

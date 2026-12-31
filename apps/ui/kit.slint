@@ -1,0 +1,49 @@
+export global C {
+    out property <color> page: #1e1e21;
+    out property <color> text: #ffffff;
+    out property <color> dim: #c0c0c9;
+    in property <color> accent: #a04ba6;
+    in property <color> side-top: #63333d;
+    in property <color> side-low: #34213a;
+}
+export component Label inherits Text { color: C.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+export component Btn inherits Rectangle {
+    in property <string> text;
+    // Drawn instead of the text; the text then only names it.
+    in property <string> icon;
+    in property <bool> strong;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    in property <length> size: 13px;
+    callback clicked();
+    height: 30px; width: icon != "" ? 34px : max(64px, l.preferred-width + 26px); border-radius: 8px;
+    background: strong || on ? (t.has-hover ? C.accent.brighter(0.25) : C.accent) : t.pressed ? #ffffff45 : t.has-hover ? #ffffff38 : #ffffff1c;
+    opacity: enabled ? 1 : 0.4;
+    border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
+    if root.icon == "": Label { width: 100%; height: 100%; text: root.text; horizontal-alignment: center; font-weight: 600; font-size: root.size; }
+    l := Text { visible: false; text: root.icon == "" ? root.text : ""; font-weight: 600; font-size: root.size; }
+    if root.icon != "": Path { width: 16px; height: 16px; viewbox-width: 24; viewbox-height: 24; commands: root.icon; stroke: #ffffff; stroke-width: 1.7px; stroke-line-cap: round; }
+    f := FocusScope { enabled: root.enabled; key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.clicked(); return accept; } reject } }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+// A question over the whole window.
+export component Ask inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <[string]> answers;   // the last one is the usual one
+    callback answer(int);
+    background: #000000a0;
+    TouchArea { }
+    init => { f.focus(); }
+    f := FocusScope { key-pressed(e) => { if e.text == Key.Escape { root.answer(0); } else if e.text == Key.Return { root.answer(root.answers.length - 1); } accept } }
+    Rectangle {
+        width: min(440px, parent.width - 40px); height: v.preferred-height; border-radius: 14px; background: #2b2b30; border-width: 1px; border-color: #ffffff22;
+        accessible-role: groupbox; accessible-label: root.title; accessible-description: root.text;
+        v := VerticalLayout { padding: 20px; spacing: 12px;
+            Text { text: root.title; color: C.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+            if root.text != "": Text { text: root.text; color: C.dim; font-size: 13px; wrap: word-wrap; }
+            HorizontalLayout { alignment: end; spacing: 8px; for a[i] in root.answers: Btn { text: a; strong: i == root.answers.length - 1; clicked => { root.answer(i); } } }
+        }
+    }
+}

@@ -76,7 +76,7 @@ index f01a4bb..be4454d 100644
  ron = { version = "0.12", optional = true }
  tracing = { version = "0.1.44", features = [
 diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
-index 9ad6158..851f0a6 100644
+index 9ad6158..9f73cc4 100644
 --- a/src/backend/render/mod.rs
 +++ b/src/backend/render/mod.rs
 @@ -91,6 +91,7 @@ pub mod animations;
@@ -87,7 +87,15 @@ index 9ad6158..851f0a6 100644
  pub mod wayland;
  use self::element::{AsGlowRenderer, CosmicElement};
  
-@@ -446,6 +447,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+@@ -421,6 +422,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+         &[
+             UniformName::new("invert", UniformType::_1f),
+             UniformName::new("color_mode", UniformType::_1f),
++            UniformName::new("night", UniformType::_1f),
+         ],
+     )?;
+     let clipping_shader = renderer.compile_custom_texture_shader(
+@@ -446,6 +448,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
          ],
      )?;
      let blur_shaders = BlurShaders::compile(renderer)?;
@@ -95,7 +103,7 @@ index 9ad6158..851f0a6 100644
  
      let egl_context = renderer.egl_context();
      egl_context
-@@ -464,6 +466,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
+@@ -464,6 +467,7 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
          .user_data()
          .insert_if_missing(|| ShadowShader(shadow_shader));
      egl_context.user_data().insert_if_missing(|| blur_shaders);
@@ -103,6 +111,14 @@ index 9ad6158..851f0a6 100644
  
      Ok(())
  }
+@@ -1377,6 +1381,7 @@ where
+                                 .map(|val| val as u8 as f32)
+                                 .unwrap_or(0.),
+                         ),
++                        Uniform::new("night", screen_filter.filter.night),
+                     ],
+                 );
+                 constrain_render_elements(
 diff --git a/src/backend/render/shaders/lens.frag b/src/backend/render/shaders/lens.frag
 new file mode 100644
 index 0000000..96584da
@@ -155,6 +171,61 @@ index 0000000..96584da
 +    vec2 p = (geo - 0.5) * geo_size;
 +    vec2 side = p.y < 0.0 ? corner_radius.xy : corner_radius.wz;
 +    gl_FragColor = glass(p, geo_size * 0.5, p.x < 0.0 ? side.x : side.y, rim, shade) * alpha;
++}
+diff --git a/src/backend/render/shaders/offscreen.frag b/src/backend/render/shaders/offscreen.frag
+index d95859c..7e7848f 100644
+--- a/src/backend/render/shaders/offscreen.frag
++++ b/src/backend/render/shaders/offscreen.frag
+@@ -22,6 +22,7 @@ uniform float tint;
+ 
+ uniform float invert;
+ uniform float color_mode;
++uniform float night;
+ 
+ void main() {
+     vec4 color = texture2D(tex, v_coords);
+@@ -83,6 +84,9 @@ void main() {
+         color.rgb += correction;
+     }
+ 
++    // Less blue and a little less green, as a lamp in the evening has.
++    color.rgb *= mix(vec3(1.0), vec3(1.0, 0.68, 0.32), night);
++
+     // re-multiply
+     color.rgb *= color.a;
+ 
+diff --git a/src/backend/render/shaders/optics.glsl b/src/backend/render/shaders/optics.glsl
+new file mode 100644
+index 0000000..1434db3
+--- /dev/null
++++ b/src/backend/render/shaders/optics.glsl
+@@ -0,0 +1,27 @@
++float box(vec2 p, vec2 b, float r) {
++    vec2 q = abs(p) - b + r;
++    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
++}
++vec4 glass(vec2 p, vec2 b, float radius, float rim, float shade) {
++    float r = min(radius, min(b.x, b.y));
++    float d = box(p, b, r);
++    float cover = clamp(0.5 - d, 0.0, 1.0);
++    vec2 e = vec2(0.75, 0.0);
++    vec2 n = vec2(box(p + e.xy, b, r) - box(p - e.xy, b, r), box(p + e.yx, b, r) - box(p - e.yx, b, r));
++    n /= max(length(n), 1e-4);
++    vec2 u = clamp(1.0 - (b - abs(p)) / rim, 0.0, 1.0);
++    vec2 u3 = u * u * u;
++    float h = min(1.0, sqrt(sqrt(dot(u3, u))));                 // squircle dome: no creases along the diagonals
++    float slope = 1.0 - sqrt(1.0 - h * h);                      // quarter-circle edge profile
++    vec2 m = sign(p) * u3 / max(length(u3), 1e-4);              // which way the dome leans
++    vec2 q = p * (1.0 - min(0.26, 48.0 / max(b.x, b.y))) - m * slope * rim * 1.7;   // the middle magnifies, the curve folds the image back
++    vec2 split = m * (slope * rim * 0.22 + 0.5);                // dispersion
++    vec3 c = vec3(backdrop(q + split).r, backdrop(q).g, backdrop(q - split).b);
++    float facing = dot(n, vec2(-0.6, -0.8));                    // light from the top left
++    c = c * 0.95 + 0.045;                                       // clear glass: only a faint sheen
++    c *= 1.0 - shade * (1.0 - slope) * (1.0 - min(1.0, 0.46 / max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 1e-3)));   // frosted panes over bright scenes only: keeps white text readable
++    c += slope * 0.16 * dot(m, vec2(-0.6, -0.8));                                 // lit and shaded sides of the rim
++    c += smoothstep(2.2, 0.3, -d) * (0.14 + 0.62 * facing * facing);   // specular line
++    c += smoothstep(9.0, 0.0, -d) * 0.10 * facing * facing;     // its glow
++    return vec4(clamp(c, 0.0, 1.0), 1.0) * cover;
 +}
 diff --git a/src/backend/render/shaders/warp.frag b/src/backend/render/shaders/warp.frag
 new file mode 100644
@@ -226,10 +297,10 @@ index 0000000..98a7562
 +}
 diff --git a/src/backend/render/warp.rs b/src/backend/render/warp.rs
 new file mode 100644
-index 0000000..6cc5d32
+index 0000000..60489fd
 --- /dev/null
 +++ b/src/backend/render/warp.rs
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,537 @@
 +//! Fable OS window effects. A copy of the screen is taken before and after a window is drawn; then the first
 +//! goes back and the window is drawn from the second one, bent. This way it works for every app and its glass.
 +use std::{
@@ -248,7 +319,8 @@ index 0000000..6cc5d32
 +        allocator::Fourcc,
 +        renderer::{
 +            ContextId, Frame, FrameContext, Offscreen, Renderer, Texture,
-+            element::{Element, Id, RenderElement},
++            damage::OutputDamageTracker,
++            element::{Element, Id, Kind, RenderElement, texture::TextureRenderElement},
 +            gles::{
 +                GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
 +                UniformName, UniformType, UniformValue,
@@ -256,13 +328,21 @@ index 0000000..6cc5d32
 +            utils::CommitCounter,
 +        },
 +    },
++    desktop::space::SpaceElement,
 +    utils::{
-+        Buffer, Logical, Physical, Point, Rectangle, Scale, Transform, user_data::UserDataMap,
++        Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap,
 +    },
 +};
 +
 +use super::{element::AsGlowRenderer, wayland::blur_effect::blit_from_active_fb};
-+use crate::{shell::element::window::SSD_HEIGHT, utils::geometry::Local};
++use crate::{
++    shell::element::{
++        CosmicMapped, CosmicMappedRenderElement,
++        stack::CosmicStackRenderElement,
++        window::{CosmicWindowRenderElement, SSD_HEIGHT},
++    },
++    utils::prelude::*,
++};
 +
 +pub struct WarpShader(GlesTexProgram);
 +
@@ -660,6 +740,104 @@ index 0000000..6cc5d32
 +        assert!(!j.moving() && j.pull[8] == [0., 0.]);
 +    }
 +}
++
++/// The last look of a closed window. Its app is gone by the time it fades away.
++#[derive(Debug)]
++pub struct Ghost {
++    id: Id,
++    context: ContextId<GlesTexture>,
++    texture: GlesTexture,
++    window: Rectangle<i32, Local>,
++    start: Instant,
++}
++
++impl Ghost {
++    pub fn take<R>(
++        renderer: &mut R,
++        mapped: &CosmicMapped,
++        window: Rectangle<i32, Local>,
++        scale: f64,
++    ) -> Option<Self>
++    where
++        R: AsGlowRenderer + Offscreen<GlesTexture>,
++        R::TextureId: Send + Clone + 'static,
++        CosmicMappedRenderElement<R>: RenderElement<R>,
++        CosmicWindowRenderElement<R>: RenderElement<R>,
++        CosmicStackRenderElement<R>: RenderElement<R>,
++    {
++        // An empty edge: while the picture shrinks, a pixel of its last outline can stay behind.
++        let window = Rectangle::new(window.loc - Point::from((3, 3)), window.size + Size::from((6, 6)));
++        let size: Size<i32, Physical> = window.size.as_logical().to_physical_precise_round(scale);
++        let at = Point::<i32, Logical>::from((3, 3)) - SpaceElement::geometry(mapped).loc;
++        let (mut elements, mut below) = (vec![], vec![]);
++        mapped.push_render_elements(
++            renderer,
++            at.to_physical_precise_round(scale),
++            None,
++            scale.into(),
++            1.0,
++            None,
++            None,
++            &mut |elem| elements.push(elem),
++            &mut |elem| below.push(elem),
++        );
++        elements.extend(below);
++        let area = size.to_logical(1).to_buffer(1, Transform::Normal);
++        let mut texture: GlesTexture = renderer.create_buffer(Fourcc::Abgr8888, area).ok()?;
++        let mut target = renderer.bind(&mut texture).ok()?;
++        let sync = OutputDamageTracker::new(size, scale, Transform::Normal)
++            .render_output(renderer, &mut target, 0, &elements, [0.0; 4])
++            .ok()?
++            .sync;
++        drop(target);
++        renderer.wait(&sync).ok()?;
++        Some(Self {
++            id: Id::new(),
++            context: renderer.glow_renderer().context_id(),
++            texture,
++            window,
++            start: Instant::now(),
++        })
++    }
++
++    fn progress(&self) -> f32 {
++        let time = paced(Duration::from_millis(200));
++        (self.start.elapsed().as_secs_f32() / time.as_secs_f32()).min(1.0)
++    }
++
++    pub fn going(&self) -> bool {
++        self.progress() < 1.0
++    }
++
++    /// It shrinks a little and fades, the way it came.
++    pub fn element(&self, scale: f64) -> TextureRenderElement<GlesTexture> {
++        let gone = self.progress();
++        let by = 1.0 - 0.08 * (gone * (2.0 - gone)) as f64;
++        let size = self.window.size.as_logical().to_f64();
++        let small = Size::<f64, Logical>::from((size.w * by, size.h * by));
++        let at = self.window.loc.as_logical().to_f64()
++            + Point::from(((size.w - small.w) / 2.0, (size.h - small.h) / 2.0));
++        TextureRenderElement::from_static_texture(
++            self.id.clone(),
++            self.context.clone(),
++            at.to_physical(scale),
++            self.texture.clone(),
++            1,
++            Transform::Normal,
++            Some(1.0 - gone),
++            // All of the picture; without this it would be cut to the smaller size.
++            Some(Rectangle::from_size(
++                self.texture
++                    .size()
++                    .to_logical(1, Transform::Normal)
++                    .to_f64(),
++            )),
++            Some(small.to_i32_round()),
++            None,
++            Kind::Unspecified,
++        )
++    }
++}
 diff --git a/src/backend/render/wayland/blur_effect.rs b/src/backend/render/wayland/blur_effect.rs
 index b8a7935..860951e 100644
 --- a/src/backend/render/wayland/blur_effect.rs
@@ -951,8 +1129,76 @@ index c2b7d4e..c764971 100644
                  if let Some(push_below) = push_below.as_mut()
                      && passed_main
                  {
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index 4d47576..592dc7f 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -153,11 +153,14 @@ pub struct ScreenFilter {
+     pub inverted: bool,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub color_filter: Option<ColorFilter>,
++    /// Fable OS: how warm the night light is, from 0 to 1. The shell writes it, with the time of day in mind.
++    #[serde(skip)]
++    pub night: f32,
+ }
+ 
+ impl ScreenFilter {
+     pub fn is_noop(&self) -> bool {
+-        !self.inverted && self.color_filter.is_none()
++        !self.inverted && self.color_filter.is_none() && self.night <= 0.
+     }
+ }
+ 
+@@ -342,8 +345,11 @@ impl Config {
+                 .set_screen_filter(filter_conf.color_filter);
+         });
+ 
++        let mut dynamic_conf = Self::load_dynamic(&xdg);
++        dynamic_conf.accessibility_filter.1.night = night_light(&config);
++
+         Config {
+-            dynamic_conf: Self::load_dynamic(&xdg),
++            dynamic_conf,
+             cosmic_conf: cosmic_comp_config,
+             cosmic_helper: config,
+             settings_context,
+@@ -409,6 +415,7 @@ impl Config {
+         ScreenFilter {
+             inverted: false,
+             color_filter: None,
++            night: 0.,
+         }
+     }
+ 
+@@ -808,6 +815,11 @@ pub fn change_modifier_state(
+     input(smithay_input::KeyState::Released, scan_code);
+ }
+ 
++/// Fable OS: the file is only there once the night light was used.
++fn night_light(config: &cosmic_config::Config) -> f32 {
++    config.get::<f32>("night_light").map_or(0., |n| if n.is_finite() { n.clamp(0., 1.) } else { 0. })
++}
++
+ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut State) {
+     for key in &keys {
+         match key.as_str() {
+@@ -960,6 +972,14 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut
+                     state.common.config.cosmic_conf.focus_follows_cursor = new;
+                 }
+             }
++            "night_light" => {
++                let mut filter = state.common.config.dynamic_conf.screen_filter().clone();
++                filter.night = night_light(&config);
++                if let Err(err) = state.backend.update_screen_filter(&filter) {
++                    error!(?err, "Failed to change the night light");
++                }
++                state.common.config.dynamic_conf.accessibility_filter.1 = filter;
++            }
+             "cursor_follows_focus" => {
+                 let new = get_config::<bool>(&config, "cursor_follows_focus");
+                 if new != state.common.config.cosmic_conf.cursor_follows_focus {
 diff --git a/src/shell/element/mod.rs b/src/shell/element/mod.rs
-index c7e799b..c8d8909 100644
+index c7e799b..47fd544 100644
 --- a/src/shell/element/mod.rs
 +++ b/src/shell/element/mod.rs
 @@ -1,5 +1,8 @@
@@ -965,7 +1211,15 @@ index c7e799b..c8d8909 100644
      state::State,
      utils::{
          iced::{IcedElementInternal, IcedRenderElement},
-@@ -106,6 +109,7 @@ pub struct CosmicMapped {
+@@ -61,7 +64,6 @@ pub mod swap_indicator;
+ 
+ #[cfg(feature = "debug")]
+ use egui_plot::{Corner, Legend, Plot, PlotPoints, Polygon};
+-#[cfg(feature = "debug")]
+ use smithay::backend::renderer::{element::texture::TextureRenderElement, gles::GlesTexture};
+ #[cfg(feature = "debug")]
+ use smithay::desktop::WindowSurface;
+@@ -106,6 +108,7 @@ pub struct CosmicMapped {
      pub last_geometry: Arc<Mutex<Option<Rectangle<i32, Local>>>>,
      pub moved_since_mapped: Arc<AtomicBool>,
      pub floating_tiled: Arc<Mutex<Option<TiledCorners>>>,
@@ -973,7 +1227,7 @@ index c7e799b..c8d8909 100644
      //sticky
      pub previous_layer: Arc<Mutex<Option<ManagedLayer>>>,
  
-@@ -1079,6 +1083,7 @@ impl From<CosmicWindow> for CosmicMapped {
+@@ -1079,6 +1082,7 @@ impl From<CosmicWindow> for CosmicMapped {
              last_geometry: Arc::new(Mutex::new(None)),
              moved_since_mapped: Arc::new(AtomicBool::new(false)),
              floating_tiled: Arc::new(Mutex::new(None)),
@@ -981,7 +1235,7 @@ index c7e799b..c8d8909 100644
              previous_layer: Arc::new(Mutex::new(None)),
              #[cfg(feature = "debug")]
              debug: Arc::new(Mutex::new(None)),
-@@ -1096,6 +1101,7 @@ impl From<CosmicStack> for CosmicMapped {
+@@ -1096,6 +1100,7 @@ impl From<CosmicStack> for CosmicMapped {
              last_geometry: Arc::new(Mutex::new(None)),
              moved_since_mapped: Arc::new(AtomicBool::new(false)),
              floating_tiled: Arc::new(Mutex::new(None)),
@@ -989,134 +1243,196 @@ index c7e799b..c8d8909 100644
              previous_layer: Arc::new(Mutex::new(None)),
              #[cfg(feature = "debug")]
              debug: Arc::new(Mutex::new(None)),
-@@ -1134,6 +1140,7 @@ where
+@@ -1134,8 +1139,9 @@ where
      FocusIndicator(PixelShaderElement),
      Overlay(PixelShaderElement),
      StackHoverIndicator(IcedRenderElement<R>),
+-    #[cfg(feature = "debug")]
+-    Egui(TextureRenderElement<GlesTexture>),
 +    Warp(WarpElement),
-     #[cfg(feature = "debug")]
-     Egui(TextureRenderElement<GlesTexture>),
++    /// A finished drawing, such as the last one of a closed window.
++    Picture(TextureRenderElement<GlesTexture>),
  }
-@@ -1157,6 +1164,7 @@ where
+ 
+ impl<R> Element for CosmicMappedRenderElement<R>
+@@ -1157,8 +1163,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.id(),
              CosmicMappedRenderElement::Overlay(elem) => elem.id(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.id(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.id(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.id(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.id(),
++            CosmicMappedRenderElement::Picture(elem) => elem.id(),
          }
-@@ -1176,6 +1184,7 @@ where
+     }
+ 
+@@ -1176,8 +1182,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.current_commit(),
              CosmicMappedRenderElement::Overlay(elem) => elem.current_commit(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.current_commit(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.current_commit(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.current_commit(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.current_commit(),
++            CosmicMappedRenderElement::Picture(elem) => elem.current_commit(),
          }
-@@ -1195,6 +1204,7 @@ where
+     }
+ 
+@@ -1195,8 +1201,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.src(),
              CosmicMappedRenderElement::Overlay(elem) => elem.src(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.src(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.src(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.src(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.src(),
++            CosmicMappedRenderElement::Picture(elem) => elem.src(),
          }
-@@ -1214,6 +1224,7 @@ where
+     }
+ 
+@@ -1214,8 +1220,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.geometry(scale),
              CosmicMappedRenderElement::Overlay(elem) => elem.geometry(scale),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.geometry(scale),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.geometry(scale),
 +            CosmicMappedRenderElement::Warp(elem) => elem.geometry(scale),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.geometry(scale),
++            CosmicMappedRenderElement::Picture(elem) => elem.geometry(scale),
          }
-@@ -1233,6 +1244,7 @@ where
+     }
+ 
+@@ -1233,8 +1239,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.location(scale),
              CosmicMappedRenderElement::Overlay(elem) => elem.location(scale),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.location(scale),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.location(scale),
 +            CosmicMappedRenderElement::Warp(elem) => elem.location(scale),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.location(scale),
++            CosmicMappedRenderElement::Picture(elem) => elem.location(scale),
          }
-@@ -1252,6 +1264,7 @@ where
+     }
+ 
+@@ -1252,8 +1258,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.transform(),
              CosmicMappedRenderElement::Overlay(elem) => elem.transform(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.transform(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.transform(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.transform(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.transform(),
++            CosmicMappedRenderElement::Picture(elem) => elem.transform(),
          }
-@@ -1277,6 +1290,9 @@ where
+     }
+ 
+@@ -1277,8 +1283,10 @@ where
              CosmicMappedRenderElement::StackHoverIndicator(elem) => {
                  elem.damage_since(scale, commit)
              }
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.damage_since(scale, commit),
 +            CosmicMappedRenderElement::Warp(elem) => {
 +                elem.damage_since(scale, commit)
 +            }
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.damage_since(scale, commit),
++            CosmicMappedRenderElement::Picture(elem) => elem.damage_since(scale, commit),
          }
-@@ -1296,6 +1312,7 @@ where
+     }
+ 
+@@ -1296,8 +1304,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.opaque_regions(scale),
              CosmicMappedRenderElement::Overlay(elem) => elem.opaque_regions(scale),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.opaque_regions(scale),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.opaque_regions(scale),
 +            CosmicMappedRenderElement::Warp(elem) => elem.opaque_regions(scale),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.opaque_regions(scale),
++            CosmicMappedRenderElement::Picture(elem) => elem.opaque_regions(scale),
          }
-@@ -1315,6 +1332,7 @@ where
+     }
+ 
+@@ -1315,8 +1323,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.alpha(),
              CosmicMappedRenderElement::Overlay(elem) => elem.alpha(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.alpha(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.alpha(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.alpha(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.alpha(),
++            CosmicMappedRenderElement::Picture(elem) => elem.alpha(),
          }
-@@ -1334,6 +1352,7 @@ where
+     }
+ 
+@@ -1334,8 +1342,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.kind(),
              CosmicMappedRenderElement::Overlay(elem) => elem.kind(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.kind(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.kind(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.kind(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.kind(),
++            CosmicMappedRenderElement::Picture(elem) => elem.kind(),
          }
-@@ -1353,6 +1372,7 @@ where
+     }
+ 
+@@ -1353,8 +1361,8 @@ where
              CosmicMappedRenderElement::FocusIndicator(elem) => elem.is_framebuffer_effect(),
              CosmicMappedRenderElement::Overlay(elem) => elem.is_framebuffer_effect(),
              CosmicMappedRenderElement::StackHoverIndicator(elem) => elem.is_framebuffer_effect(),
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => elem.is_framebuffer_effect(),
 +            CosmicMappedRenderElement::Warp(elem) => elem.is_framebuffer_effect(),
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => elem.is_framebuffer_effect(),
++            CosmicMappedRenderElement::Picture(elem) => elem.is_framebuffer_effect(),
          }
-@@ -1431,6 +1451,9 @@ where
+     }
+ }
+@@ -1431,8 +1439,10 @@ where
              CosmicMappedRenderElement::StackHoverIndicator(elem) => {
                  elem.draw(frame, src, dst, damage, opaque_regions, cache)
              }
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => {
 +            CosmicMappedRenderElement::Warp(elem) => {
 +                RenderElement::<R>::draw(elem, frame, src, dst, damage, opaque_regions, cache)
 +            }
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => {
++            CosmicMappedRenderElement::Picture(elem) => {
                  let glow_frame = R::glow_frame_mut(frame);
-@@ -1470,6 +1493,9 @@ where
+                 RenderElement::<GlowRenderer>::draw(
+                     elem,
+@@ -1470,8 +1480,10 @@ where
              CosmicMappedRenderElement::StackHoverIndicator(elem) => {
                  elem.underlying_storage(renderer)
              }
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => {
 +            CosmicMappedRenderElement::Warp(elem) => {
 +                RenderElement::<R>::underlying_storage(elem, renderer)
 +            }
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => {
++            CosmicMappedRenderElement::Picture(elem) => {
                  let glow_renderer = renderer.glow_renderer_mut();
-@@ -1543,6 +1569,9 @@ where
+                 elem.underlying_storage(glow_renderer)
+             }
+@@ -1543,8 +1555,10 @@ where
              CosmicMappedRenderElement::StackHoverIndicator(elem) => {
                  elem.capture_framebuffer(frame, src, dst, cache)
              }
+-            #[cfg(feature = "debug")]
+-            CosmicMappedRenderElement::Egui(elem) => {
 +            CosmicMappedRenderElement::Warp(elem) => {
 +                RenderElement::<R>::capture_framebuffer(elem, frame, src, dst, cache)
 +            }
-             #[cfg(feature = "debug")]
-             CosmicMappedRenderElement::Egui(elem) => {
++            CosmicMappedRenderElement::Picture(elem) => {
                  let glow_frame = R::glow_frame_mut(frame);
+                 RenderElement::<GlowRenderer>::capture_framebuffer(
+                     elem, glow_frame, src, dst, cache,
+@@ -1598,7 +1612,6 @@ where
+     }
+ }
+ 
+-#[cfg(feature = "debug")]
+ impl<R> From<TextureRenderElement<GlesTexture>> for CosmicMappedRenderElement<R>
+ where
+     R: AsGlowRenderer,
+@@ -1606,6 +1619,6 @@ where
+     CosmicMappedRenderElement<R>: RenderElement<R>,
+ {
+     fn from(elem: TextureRenderElement<GlesTexture>) -> Self {
+-        CosmicMappedRenderElement::Egui(elem)
++        CosmicMappedRenderElement::Picture(elem)
+     }
+ }
 diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
 index 7550210..722ec2f 100644
 --- a/src/shell/element/window.rs
@@ -1474,7 +1790,7 @@ index 9d76767..debb49d 100644
              std::mem::drop(resize_state);
  
 diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
-index da54445..f05d030 100644
+index da54445..15f8da2 100644
 --- a/src/shell/layout/floating/mod.rs
 +++ b/src/shell/layout/floating/mod.rs
 @@ -29,7 +29,11 @@ use smithay::{
@@ -1485,7 +1801,7 @@ index da54445..f05d030 100644
 +    backend::render::{
 +        IndicatorShader, Key, Usage,
 +        element::AsGlowRenderer,
-+        warp::{chosen, keep_place, kept_place, paced},
++        warp::{Ghost, chosen, keep_place, kept_place, paced},
 +    },
      shell::{
          CosmicSurface, Direction, ManagedLayer, MoveResult, ResizeMode,
@@ -1500,7 +1816,15 @@ index da54445..f05d030 100644
  pub const MINIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
  const SHAKE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
  const SHAKE_AMPLITUDE: f32 = 10.0;
-@@ -79,16 +86,23 @@ enum Animation {
+@@ -63,6 +70,7 @@ pub struct FloatingLayout {
+     last_output_size: Size<i32, Local>,
+     spawn_order: Vec<CosmicMapped>,
+     animations: HashMap<CosmicMapped, Animation>,
++    pub closing: Vec<Ghost>,
+     hovered_stack: Option<(CosmicMapped, Rectangle<i32, Local>)>,
+     dirty: AtomicBool,
+     pub theme: cosmic::Theme,
+@@ -79,16 +87,23 @@ enum Animation {
          start: Instant,
          previous_geometry: Rectangle<i32, Local>,
          target_geometry: Rectangle<i32, Local>,
@@ -1524,7 +1848,7 @@ index da54445..f05d030 100644
  }
  
  impl Animation {
-@@ -98,28 +112,52 @@ impl Animation {
+@@ -98,28 +113,52 @@ impl Animation {
              Animation::Minimize { start, .. } => start,
              Animation::Unminimize { start, .. } => start,
              Animation::Shake { start, .. } => start,
@@ -1591,7 +1915,7 @@ index da54445..f05d030 100644
          }
      }
  
-@@ -135,6 +173,9 @@ impl Animation {
+@@ -135,6 +174,9 @@ impl Animation {
                  previous_geometry, ..
              } => previous_geometry,
              Animation::Shake { geometry, .. } => geometry,
@@ -1601,7 +1925,7 @@ index da54445..f05d030 100644
          }
      }
  
-@@ -145,13 +186,9 @@ impl Animation {
+@@ -145,13 +187,9 @@ impl Animation {
          tiled_state: Option<&TiledCorners>,
          gaps: (i32, i32),
      ) -> Rectangle<i32, Local> {
@@ -1618,7 +1942,7 @@ index da54445..f05d030 100644
                  let envelope: f32 = ease(EaseOutCubic, 1.0, 0.0, progress);
                  let offset =
                      (SHAKE_AMPLITUDE * envelope * (progress * 3.0 * std::f32::consts::TAU).sin())
-@@ -166,31 +203,27 @@ impl Animation {
+@@ -166,31 +204,27 @@ impl Animation {
              }
              | Animation::Unminimize {
                  target_geometry, ..
@@ -1663,7 +1987,7 @@ index da54445..f05d030 100644
      }
  }
  
-@@ -401,7 +434,7 @@ impl FloatingLayout {
+@@ -401,7 +435,7 @@ impl FloatingLayout {
  
          mapped.moved_since_mapped.store(true, Ordering::SeqCst);
  
@@ -1672,7 +1996,7 @@ index da54445..f05d030 100644
              if let Some(existing_anim) = self.animations.get_mut(&mapped) {
                  match existing_anim {
                      Animation::Unminimize {
-@@ -411,6 +444,7 @@ impl FloatingLayout {
+@@ -411,6 +445,7 @@ impl FloatingLayout {
                      }
                      Animation::Minimize { .. }
                      | Animation::Tiled { .. }
@@ -1680,7 +2004,7 @@ index da54445..f05d030 100644
                      | Animation::Shake { .. } => {}
                  }
              } else {
-@@ -457,6 +491,7 @@ impl FloatingLayout {
+@@ -457,6 +492,7 @@ impl FloatingLayout {
          anchor: Option<Rectangle<i32, Local>>,
      ) {
          let already_mapped = self.space.element_geometry(&mapped).map(RectExt::as_local);
@@ -1688,7 +2012,7 @@ index da54445..f05d030 100644
          let mut win_geo = mapped.geometry().as_local();
  
          let output = self.space.outputs().next().unwrap().clone();
-@@ -465,17 +500,29 @@ impl FloatingLayout {
+@@ -465,17 +501,29 @@ impl FloatingLayout {
          mapped.set_bounds(output_geometry.size);
          let last_geometry = *mapped.last_geometry.lock().unwrap();
          let min_size = mapped.min_size().unwrap_or((320, 240).into());
@@ -1721,7 +2045,7 @@ index da54445..f05d030 100644
                  )
                      .into(),
              );
-@@ -515,7 +562,7 @@ impl FloatingLayout {
+@@ -515,7 +563,7 @@ impl FloatingLayout {
          }
  
          let position = position
@@ -1730,7 +2054,7 @@ index da54445..f05d030 100644
              .or_else(|| {
                  anchor.map(|anchor| centered_on(win_geo.size, anchor, output_geometry.as_local()))
              })
-@@ -653,13 +700,28 @@ impl FloatingLayout {
+@@ -653,13 +701,28 @@ impl FloatingLayout {
          mapped.set_tiled(false);
          mapped.set_geometry(Rectangle::new(position, win_geo.size).to_global(&output));
          mapped.configure();
@@ -1761,7 +2085,7 @@ index da54445..f05d030 100644
                  },
              );
          }
-@@ -698,14 +760,18 @@ impl FloatingLayout {
+@@ -698,14 +761,18 @@ impl FloatingLayout {
          self.space.refresh();
          let target_geometry = self.space.element_geometry(&mapped).unwrap().as_local();
  
@@ -1788,7 +2112,7 @@ index da54445..f05d030 100644
      }
  
      pub fn unmap(
-@@ -716,7 +782,8 @@ impl FloatingLayout {
+@@ -716,7 +783,8 @@ impl FloatingLayout {
          let mut mapped_geometry = self.space.element_geometry(window).map(RectExt::as_local)?;
          let _ = self.animations.remove(window);
  
@@ -1798,7 +2122,7 @@ index da54445..f05d030 100644
              self.animations.insert(
                  window.clone(),
                  Animation::Minimize {
-@@ -729,6 +796,7 @@ impl FloatingLayout {
+@@ -729,6 +797,7 @@ impl FloatingLayout {
                          mapped_geometry
                      },
                      target_geometry: to,
@@ -1806,7 +2130,7 @@ index da54445..f05d030 100644
                  },
              );
          }
-@@ -753,6 +821,12 @@ impl FloatingLayout {
+@@ -753,6 +822,12 @@ impl FloatingLayout {
          }
  
          self.space.unmap_elem(window);
@@ -1819,13 +2143,14 @@ index da54445..f05d030 100644
          if let Some(pos) = self.spawn_order.iter().position(|w| w == window) {
              self.spawn_order.truncate(pos);
          }
-@@ -1455,18 +1529,20 @@ impl FloatingLayout {
+@@ -1455,18 +1530,26 @@ impl FloatingLayout {
      }
  
      pub fn animations_going(&self) -> bool {
 -        self.dirty.swap(false, Ordering::SeqCst) || !self.animations.is_empty()
 +        self.dirty.swap(false, Ordering::SeqCst)
 +            || !self.animations.is_empty()
++            || !self.closing.is_empty()
 +            || self.space.elements().any(|e| e.jelly.lock().unwrap().moving())
      }
  
@@ -1838,6 +2163,11 @@ index da54445..f05d030 100644
 -                _ => MINIMIZE_ANIMATION_DURATION,
 -            };
 -            Instant::now().duration_since(*anim.start()) < duration
++        let ghosts = self.closing.len();
++        self.closing.retain(Ghost::going);
++        if self.closing.len() != ghosts {
++            self.dirty.store(true, Ordering::SeqCst);
++        }
 +        let output = self.space.outputs().next();
 +        self.animations.retain(|window, anim| {
 +            let going = anim.progress() < 1.0;
@@ -1848,15 +2178,18 @@ index da54445..f05d030 100644
          });
          if self.animations.is_empty() != was_empty {
              self.dirty.store(true, Ordering::SeqCst);
-@@ -1573,6 +1649,7 @@ impl FloatingLayout {
+@@ -1573,6 +1656,10 @@ impl FloatingLayout {
          };
          let output_scale = output.current_scale().fractional_scale();
          let mut lower_elements = SmallVec::<[_; 4]>::new_const();
 +        let full_alpha = alpha;
++        for ghost in &self.closing {
++            push(ghost.element(output_scale).into());
++        }
  
          for elem in self
              .animations
-@@ -1586,9 +1663,39 @@ impl FloatingLayout {
+@@ -1586,9 +1673,39 @@ impl FloatingLayout {
                  .get(elem)
                  .map(|anim| (*anim.previous_geometry(), alpha * anim.alpha()))
                  .unwrap_or_else(|| (self.space.element_geometry(elem).unwrap().as_local(), alpha));
@@ -1897,7 +2230,7 @@ index da54445..f05d030 100644
                  let original_geo = anim.previous_geometry();
                  geometry = anim.geometry(
                      output_geometry,
-@@ -1732,6 +1839,9 @@ impl FloatingLayout {
+@@ -1732,6 +1849,9 @@ impl FloatingLayout {
              for elem in lower_elements.drain(..) {
                  push(elem);
              }
@@ -1908,10 +2241,38 @@ index da54445..f05d030 100644
      }
  
 diff --git a/src/shell/mod.rs b/src/shell/mod.rs
-index be53df4..5d44270 100644
+index be53df4..c75a2cd 100644
 --- a/src/shell/mod.rs
 +++ b/src/shell/mod.rs
-@@ -2444,6 +2444,12 @@ impl Shell {
+@@ -2202,6 +2202,27 @@ impl Shell {
+         }
+     }
+ 
++    /// The layer a window floats on right now, when it is the only one in its frame.
++    pub fn floating_layer_of(
++        &mut self,
++        surface: &WlSurface,
++    ) -> Option<(&mut FloatingLayout, CosmicMapped)> {
++        for set in self.workspaces.sets.values_mut() {
++            let active = set.active;
++            let workspace = set.workspaces.get_mut(active).map(|w| &mut w.floating_layer);
++            for layer in std::iter::once(&mut set.sticky_layer).chain(workspace) {
++                let mapped = layer
++                    .mapped()
++                    .find(|m| m.windows().count() == 1 && m.windows().any(|(s, _)| &s == surface))
++                    .cloned();
++                if let Some(mapped) = mapped {
++                    return Some((layer, mapped));
++                }
++            }
++        }
++        None
++    }
++
+     pub fn element_for_surface<S>(&self, surface: &S) -> Option<&CosmicMapped>
+     where
+         CosmicSurface: PartialEq<S>,
+@@ -2444,6 +2465,12 @@ impl Shell {
                          .is_some_and(|state| state.lock().unwrap().is_animating())
                  })
              })
@@ -1938,3 +2299,57 @@ index e88f00c..3d4ab04 100644
          let compositor_state = CompositorState::new::<Self>(dh);
          let corner_radius_state = CornerRadiusState::new::<Self>(dh);
          let data_device_state = DataDeviceState::new::<Self>(dh);
+diff --git a/src/wayland/handlers/xdg_shell/mod.rs b/src/wayland/handlers/xdg_shell/mod.rs
+index 186306d..be89a49 100644
+--- a/src/wayland/handlers/xdg_shell/mod.rs
++++ b/src/wayland/handlers/xdg_shell/mod.rs
+@@ -1,6 +1,10 @@
+ // SPDX-License-Identifier: GPL-3.0-only
+ 
+ use crate::{
++    backend::render::{
++        RendererRef,
++        warp::{Ghost, chosen},
++    },
+     shell::{
+         CosmicSurface, ModalBehavior, PendingWindow,
+         focus::target::KeyboardFocusTarget,
+@@ -9,6 +13,7 @@ use crate::{
+     utils::prelude::*,
+ };
+ use smithay::{
++    backend::renderer::utils::with_renderer_surface_state,
+     backend::input::InputTime,
+     desktop::{
+         PopupGrab, PopupKeyboardGrab, PopupKind, PopupPointerGrab, PopupUngrabStrategy,
+@@ -357,6 +362,30 @@ impl XdgShellHandler for State {
+             }
+         }
+ 
++        // An app that was killed, or emptied its window first, has no picture left to fade.
++        let seen = with_renderer_surface_state(surface.wl_surface(), |s| s.buffer().is_some());
++        if seen == Some(true) && chosen("open-effect") != "off" {
++            let mut shell = self.common.shell.write();
++            if let Some((layer, mapped)) = shell.floating_layer_of(surface.wl_surface())
++                && let Some(at) = layer.element_geometry(&mapped)
++                && let Some(output) = layer.space.outputs().next().cloned()
++            {
++                let scale = output.current_scale().fractional_scale();
++                let renderer = self.backend.offscreen_renderer(|kms| {
++                    kms.target_node_for_output(&output)
++                        .or(*kms.primary_node.read().unwrap())
++                });
++                let ghost = match renderer {
++                    Ok(RendererRef::Glow(renderer)) => Ghost::take(renderer, &mapped, at, scale),
++                    Ok(RendererRef::GlMulti(mut renderer)) => {
++                        Ghost::take(&mut renderer, &mapped, at, scale)
++                    }
++                    Err(_) => None,
++                };
++                layer.closing.extend(ghost);
++            }
++        }
++
+         let (output, clients) = {
+             let mut shell = self.common.shell.write();
+ 

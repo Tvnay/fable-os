@@ -1,0 +1,19 @@
+[package]
+name = "fable-setup"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The installer of Fable OS, and its way back to the system from before an update"
+
+[dependencies]
+libc = "0.2"
+serde_json = "1"
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+zbus = "5"
+
+[build-dependencies]
+slint-build = "1.19"
+
+[profile.release]
+strip = true
+panic = "abort"

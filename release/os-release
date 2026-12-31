@@ -1,0 +1,11 @@
+NAME="Fable OS"
+PRETTY_NAME="Fable OS"
+ID=fable
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;246;198;74"
+HOME_URL="https://github.com/Tvnay/fable-os"
+DOCUMENTATION_URL="https://github.com/Tvnay/fable-os#readme"
+SUPPORT_URL="https://github.com/Tvnay/fable-os/issues"
+BUG_REPORT_URL="https://github.com/Tvnay/fable-os/issues"
+LOGO=fable-os

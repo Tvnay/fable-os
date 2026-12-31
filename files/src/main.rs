@@ -232,7 +232,9 @@ impl Ctx {
     fn up(&self) { let d = self.s.borrow().pane.dir().to_path_buf(); if let Some(u) = d.parent() { self.go(u.into(), Some(&d)) } }
     fn open(&self, i: usize) {
         let Some(item) = self.s.borrow().pane.items.get(i).cloned() else { return };
-        if item.up { self.up() } else if item.dir { self.go(item.path, None) } else if self.s.borrow().pick.is_some() { self.choose(&item.name) } else { self.launch(&[item.path]) }
+        if item.up { self.up() } else if item.dir { self.go(item.path, None) } else if self.s.borrow().pick.is_some() { self.choose(&item.name) }
+        // Without an app for archives, opening one unpacks it into a folder next to it.
+        else if ops::is_archive(&item.name) && apps_for("application/zip").is_empty() { self.act("extract") } else { self.launch(&[item.path]) }
     }
     /// The button at the bottom of a window that chooses files for another program. `name` is for saving.
     fn choose(&self, name: &str) {

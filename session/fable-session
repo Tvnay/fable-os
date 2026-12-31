@@ -7,8 +7,9 @@ if [ "$1" != inside ]; then
     export XDG_CURRENT_DESKTOP=Fable XDG_SESSION_TYPE=wayland
     export XDG_DATA_DIRS="$share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_CONFIG_DIRS="$share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
-    # KDE apps keep their icons, colours and "Open with" lists.
+    # KDE apps keep their icons, colours and "Open with" lists. Without KDE's part, Qt apps still get Fable's file dialogs.
     export XDG_MENU_PREFIX=plasma- QT_QPA_PLATFORMTHEME=kde
+    [ -e /usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so ] || QT_QPA_PLATFORMTHEME=xdgdesktopportal
     /usr/lib/fable-os/fable-win "$0" inside
     status=$?
     # The next login may be another desktop.
@@ -23,6 +24,13 @@ fable-welcome | head -n 1
 # Sticky notes come back; without any, nothing starts.
 set -- "${XDG_DATA_HOME:-$HOME/.local/share}"/fable-os/stickies/*.txt
 if [ -e "$1" ]; then fable-notes --stickies & fi
+# On the USB stick the installer opens by itself.
+if [ "$USER" = live ] && command -v fable-setup > /dev/null; then fable-setup & fi
+# Shows a new person around, once.
+if [ "$USER" != live ] && [ ! -e "${XDG_CONFIG_HOME:-$HOME/.config}/fable-os/toured" ] && command -v fable-tour > /dev/null; then (sleep 4; exec fable-tour) & fi
+# Started from the boot menu's older system: say so, because the next start brings the newer one back.
+old=$(/usr/lib/fable-os/fable-undo state 2> /dev/null)
+if [ -n "$old" ]; then (sleep 6; notify-send -a "Fable OS" "This is the system from $old" "Fable Settings › Updates can keep it.") & fi
 lock=fable-lock
 # Fable Settings writes the minutes and stops swayidle, which then starts again with the new time. 0 is never.
 while kill -0 $$ 2>/dev/null; do

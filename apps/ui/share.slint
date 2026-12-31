@@ -1,0 +1,38 @@
+import { ScrollView, Palette } from "std-widgets.slint";
+import { C, Label, Btn } from "kit.slint";
+export { C }
+export struct Thing { name: string, of: string, icon: image, own: bool, on: bool }
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Share your screen"; background: C.page; default-font-size: 13px;
+    width: 460px; height: 440px;
+    in property <string> app; in property <bool> many;
+    in property <[Thing]> things;
+    in property <bool> any;
+    callback pick(int); callback answer(bool);
+    forward-focus: f;
+    f := FocusScope { x: 0; y: 0; width: 100%; height: 100%; key-pressed(e) => { if e.text == Key.Escape { root.answer(false); return accept; } reject } }
+    VerticalLayout { x: 0; y: 0; width: 100%; height: 100%; padding: 20px; spacing: 12px;
+        Text { text: root.app + " wants to share your screen"; color: C.text; font-size: 17px; font-weight: 700; wrap: word-wrap; }
+        Text { text: root.things.length == 0 ? "There is nothing to share right now." : root.many ? "Choose what it may see." : "Choose the one thing it may see."; color: C.dim; }
+        ScrollView { vertical-stretch: 1;
+            VerticalLayout { alignment: start; spacing: 6px; padding-right: 10px;
+                for t[i] in root.things: Rectangle { height: 52px; border-radius: 12px; background: t.on ? C.accent : a.has-hover ? #ffffff24 : #ffffff12;
+                    border-width: k.has-focus ? 2px : 0px; border-color: #ffffff;
+                    accessible-role: checkbox; accessible-label: t.name + ", " + t.of; accessible-checkable: true; accessible-checked: t.on; accessible-action-default => { root.pick(i); }
+                    k := FocusScope { key-pressed(e) => { if e.text == " " || e.text == Key.Return { root.pick(i); return accept; } reject } }
+                    a := TouchArea { clicked => { root.pick(i); } }
+                    HorizontalLayout { padding: 10px; spacing: 12px;
+                        if t.own: Image { width: 32px; source: t.icon; }
+                        if !t.own: Rectangle { width: 32px; Path { width: 24px; height: 24px; viewbox-width: 24; viewbox-height: 24; commands: "M3 5H21V17H3ZM9 21H15M12 17V21"; stroke: #ffffff; stroke-width: 1.7px; stroke-line-cap: round; } }
+                        VerticalLayout { alignment: center; Label { text: t.name; font-weight: 600; } if t.of != "": Label { text: t.of; font-size: 11px; color: t.on ? #ffffff : C.dim; } }
+                    }
+                }
+            }
+        }
+        HorizontalLayout { alignment: end; spacing: 8px;
+            Btn { text: "Don't share"; clicked => { root.answer(false); } }
+            Btn { text: "Share"; strong: true; enabled: root.any; clicked => { root.answer(true); } }
+        }
+    }
+}

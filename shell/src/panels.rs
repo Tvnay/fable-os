@@ -19,6 +19,10 @@ pub const DOCK_GAP: f32 = 5.;
 pub const CENTRE: (f32, f32) = (308., 396.);
 /// Corner radius of the controls in it.
 pub const PANE: f32 = 22.;
+/// Notifications: width of the list, height of one, and what a row of buttons adds.
+pub const NEWS: f32 = 340.;
+const CARD: f32 = 66.;
+const ROW: f32 = 34.;
 pub const MENU_WIDTH: f32 = 214.;
 const GAP: f32 = 11.;
 const GOLD: &str = "#f5c84c";
@@ -41,6 +45,8 @@ pub enum Kind {
     Outside,
     Start,
     Centre,
+    /// The list of notifications.
+    News,
     Menu,
 }
 
@@ -69,6 +75,10 @@ pub enum Act {
     Player(&'static str),
     Power(&'static str),
     NoteClicked,
+    News,
+    /// A notification's button, or "" to only take it away.
+    Note(u32, String),
+    ClearNews,
     /// Starts a timer or adds this many minutes to it; 0 stops it.
     Timer(u32),
 }
@@ -82,8 +92,9 @@ pub struct Win {
     pub covers: bool,
     pub fullscreen: bool,
     pub last: u64,
-    /// Where it is on the main screen.
+    /// Where it is on its screen, and which that is.
     pub at: Rect,
+    pub on: u32,
 }
 
 /// What the island tells for a few seconds.
@@ -156,7 +167,11 @@ pub struct Ui {
     /// Widgets that the user moved.
     pub places: Vec<(Kind, (f32, f32))>,
     pub wins: Vec<Win>,
+    /// The screen that is being drawn or used: its size and number.
     pub screen: (f32, f32),
+    pub on: u32,
+    /// Notifications nobody has looked at, the newest first.
+    pub news: Vec<Note>,
     pub query: String,
     pub all: bool,
     pub sel: Option<usize>,
@@ -279,6 +294,7 @@ impl Ui {
             Kind::Outside => {}
             Kind::Start => self.start(&mut s, size, ptr),
             Kind::Centre => self.centre(&mut s, ptr),
+            Kind::News => self.news(&mut s, size, ptr),
             Kind::Menu => self.popup(&mut s, ptr),
         }
         s
@@ -296,10 +312,10 @@ impl Ui {
         let ink = self.ink(self.widget_rect(Kind::Calendar));
         let m = h * 0.09;
         s.text(At::Left, m + 3., m + h * 0.085, h * 0.082, 700, if ink == "#ffffff" { "#ffb4ad" } else { "#b3190f" }, 1., &now.format(c"%B").to_uppercase());
-        // shortcut: weeks start on Sunday, read the locale's first weekday when Fable Settings has a language page.
-        let first = (now.weekday - (now.day - 1)).rem_euclid(7);
+        let (letters, start) = Now::week();
+        let first = (now.weekday - (now.day - 1) - start).rem_euclid(7);
         let cw = (w - 2. * m) / 7.;
-        for (i, d) in ["S", "M", "T", "W", "T", "F", "S"].iter().enumerate() {
+        for (i, d) in (0..7).map(|i| (i, &letters[(i + start as usize) % 7])) {
             s.text(At::Middle, m + cw * (i as f32 + 0.5), m + h * 0.2, h * 0.078, 600, ink, 0.72, d);
         }
         for day in 1..=now.month_days {
@@ -309,7 +325,7 @@ impl Ui {
             if today {
                 let _ = write!(s.svg, r##"<circle cx="{x}" cy="{}" r="{}" fill="#ff453a"/>"##, y - h * 0.028, h * 0.056);
             }
-            s.text(At::Middle, x, y, h * 0.078, 600, if today { "#ffffff" } else { ink }, if !today && matches!(at % 7, 0 | 6) { 0.72 } else { 1. }, &day.to_string());
+            s.text(At::Middle, x, y, h * 0.078, 600, if today { "#ffffff" } else { ink }, if !today && matches!((at + start) % 7, 0 | 6) { 0.72 } else { 1. }, &day.to_string());
         }
     }
 
@@ -351,8 +367,17 @@ impl Ui {
         let now = Now::get();
         let mut x = w - 14.;
         let when = format!("{}  {}", now.format(c"%a %-d %b"), now.clock());
+        let ww = self.paint.width(&when, 13., 600);
+        let r = Rect(x - ww - 6., 2., ww + 14., h - 4.);
+        if contains(ptr, r) || self.open.contains(&Kind::News) {
+            s.rect(r, 6., "#ffffff", 0.25);
+        }
         s.text(At::Right, x, 18.5, 13., 600, "#ffffff", 1., &when);
-        x -= self.paint.width(&when, 13., 600) + 12. + 34.;
+        if !self.news.is_empty() {
+            s.rect(Rect(x + 3., 4., 6., 6.), 3., &self.accent, 1.);
+        }
+        s.hit(r, Act::News);
+        x -= ww + 12. + 34.;
         let pill = Rect(x, 4., 34., 20.);
         s.rect(pill, 10., "#ffffff", if contains(ptr, pill) || self.open.contains(&Kind::Centre) { 0.44 } else { 0.2 });
         s.glyph("sliders", x + 10., 7., 14., "#ffffff", 1.);
@@ -428,12 +453,12 @@ impl Ui {
     }
     /// Another app covers the whole screen.
     pub fn covered(&self) -> bool {
-        self.wins.iter().any(|w| w.fullscreen && w.active)
+        self.wins.iter().any(|w| w.fullscreen && w.active && w.on == self.on)
     }
     /// The size the island is heading for.
     pub fn island_goal(&self) -> (f32, f32) {
         match &self.flash {
-            Some((Flash::Note(_), _)) => (360., 66.),
+            Some((Flash::Note(n), _)) => (360., if buttons(n).next().is_some() { CARD + ROW } else { CARD }),
             Some(_) => (236., 34.),
             None if self.big && self.media.is_some() => (350., 192.),
             None if self.big => (290., 128.),
@@ -491,6 +516,7 @@ impl Ui {
                 let body = if n.body.is_empty() { &n.app } else { &n.body };
                 s.text(At::Left, x + 66., y + 47., 12.5, 400, "#d0d0d6", a, &self.paint.fit(body, 12.5, 400, 272.));
                 s.hits = vec![(r, Act::NoteClicked)];
+                self.note_buttons(s, &n, Rect(x + 60., y + CARD - 6., 286., 26.), "#ffffff", a, ptr);
             }
             Some((Flash::Power(p, charging), _)) => {
                 let (color, say) = if charging { (GREEN, "Charging") } else if p <= 20 { ("#ff453a", "Low battery") } else { ("#ffffff", "On battery") };
@@ -741,24 +767,91 @@ impl Ui {
         }
     }
 
+    /// Starts a piece of clear glass in a panel of this width at the right edge, and returns the colour for what is on it.
+    fn pane(&self, s: &mut Scene<Act>, r: Rect, width: f32, act: Act, ptr: Option<(f32, f32)>) -> &'static str {
+        let at = Rect(self.screen.0 - width - 10. + r.0, BAR + 8. + r.1, r.2, r.3);
+        // The brightness of a window is not known, only that of the wallpaper: white with a dark edge reads on both.
+        let over_window = self.wins.iter().any(|w| !w.minimised && w.on == self.on && w.at.meets(at));
+        let ink = if over_window { "#ffffff" } else { self.ink(at) };
+        s.halo = None;
+        if act != Act::Nothing && contains(ptr, r) {
+            s.rect(r, PANE.min(r.3 / 2.), "#ffffff", 0.16);
+        }
+        s.panes.push(r);
+        s.hit(r, act);
+        s.halo = Some((if ink == "#ffffff" { "#000000" } else { "#ffffff" }, if over_window { 0.6 } else { 0.28 }));
+        ink
+    }
+
+    pub fn news_height(&self) -> f32 {
+        let all: f32 = self.news.iter().map(|n| card(n) + 8.).sum();
+        (44. + all.max(CARD)).min(self.screen.1 - BAR - 90.)
+    }
+    fn news(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
+        let all = std::mem::take(&mut self.news);
+        // Never further than the last ones that fill the list.
+        let (mut room, mut last) = (h - 44., all.len());
+        while last > 0 && room >= card(&all[last - 1]) {
+            last -= 1;
+            room -= card(&all[last]) + 8.;
+        }
+        self.scroll = self.scroll.min(last);
+        let ink = self.pane(s, Rect(0., 0., if all.is_empty() { w } else { w - 88. }, 36.), NEWS, Act::Nothing, ptr);
+        s.text(At::Left, 16., 23., 13., 700, ink, 1., if all.is_empty() { "No notifications" } else { "Notifications" });
+        if !all.is_empty() {
+            let r = Rect(w - 80., 0., 80., 36.);
+            let ink = self.pane(s, r, NEWS, Act::ClearNews, ptr);
+            s.text(At::Middle, r.0 + 40., 23., 12., 600, ink, 1., "Clear all");
+        }
+        let mut y = 44.;
+        for n in all.iter().skip(self.scroll) {
+            let r = Rect(0., y, w, card(n));
+            if y + r.3 > h {
+                break;
+            }
+            let click = if n.actions.iter().any(|a| a.0 == "default") { "default" } else { "open" };
+            let ink = self.pane(s, r, NEWS, Act::Note(n.id, click.into()), ptr);
+            // The glass bends what is around it into the card, so its text needs a calmer ground.
+            s.rect(r, PANE, if ink == "#ffffff" { "#000000" } else { "#ffffff" }, 0.34);
+            let halo = s.halo.take();
+            match self.apps.icon(&n.icon).filter(|(p, _)| p.exists()) {
+                Some((path, look)) => s.art.push(Art { path, look: if n.icon.starts_with('/') { Look::Cover } else { look }, x: 13., y: y + 14., size: 38., alpha: 1. }),
+                None => s.glyph("bell", 20., y + 20., 24., ink, 1.),
+            }
+            s.halo = halo;
+            let title = if n.title.is_empty() { &n.app } else { &n.title };
+            s.text(At::Left, 63., y + 28., 13., 700, ink, 1., &self.paint.fit(title, 13., 700, w - 160.));
+            let body = if n.body.is_empty() { &n.app } else { &n.body };
+            s.text(At::Left, 63., y + 46., 12., 500, ink, 1., &self.paint.fit(body, 12., 500, w - 80.));
+            // The cross takes the place of the time under the mouse.
+            let end = Rect(w - 40., y + 8., 32., 28.);
+            if contains(ptr, r) {
+                s.text(At::Middle, end.0 + 18., y + 29., 17., 600, ink, 1., "×");
+                s.hits.insert(0, (end, Act::Note(n.id, String::new())));
+            } else {
+                s.text(At::Right, w - 15., y + 27., 11., 500, ink, 0.9, &n.time);
+            }
+            self.note_buttons(s, n, Rect(57., y + CARD - 6., w - 70., 26.), ink, 1., ptr);
+            y += r.3 + 8.;
+        }
+        self.news = all;
+    }
+    /// Up to three buttons beside each other.
+    fn note_buttons(&mut self, s: &mut Scene<Act>, n: &Note, at: Rect, ink: &str, a: f32, ptr: Option<(f32, f32)>) {
+        let many = buttons(n).count().max(1) as f32;
+        let w = (at.2 - 6. * (many - 1.)) / many;
+        for (i, (key, name)) in buttons(n).enumerate() {
+            let r = Rect(at.0 + i as f32 * (w + 6.), at.1, w, at.3);
+            s.rect(r, 13., ink, if contains(ptr, r) { 0.34 } else { 0.18 } * a);
+            s.text(At::Middle, r.0 + w / 2., r.1 + 17.3, 12., 600, ink, a, &self.paint.fit(name, 12., 600, w - 14.));
+            s.hits.insert(0, (r, Act::Note(n.id, key.clone())));
+        }
+    }
+
     /// No panel behind it: every control is its own piece of clear glass.
     fn centre(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
         let sys = self.sys.clone();
-        // Starts a control and returns the colour for what is on it.
-        let tile = |ui: &Self, s: &mut Scene<Act>, r: Rect, act: Act| {
-            let at = Rect(ui.screen.0 - CENTRE.0 - 10. + r.0, BAR + 8. + r.1, r.2, r.3);
-            // The brightness of a window is not known, only that of the wallpaper: white with a dark edge reads on both.
-            let over_window = ui.wins.iter().any(|w| !w.minimised && w.at.meets(at));
-            let ink = if over_window { "#ffffff" } else { ui.ink(at) };
-            s.halo = None;
-            if act != Act::Nothing && contains(ptr, r) {
-                s.rect(r, PANE.min(r.3 / 2.), "#ffffff", 0.16);
-            }
-            s.panes.push(r);
-            s.hit(r, act);
-            s.halo = Some((if ink == "#ffffff" { "#000000" } else { "#ffffff" }, if over_window { 0.6 } else { 0.28 }));
-            ink
-        };
+        let tile = |ui: &Self, s: &mut Scene<Act>, r: Rect, act: Act| ui.pane(s, r, CENTRE.0, act, ptr);
         // A filled bubble when on; its symbol needs no edge.
         let bubble = |s: &mut Scene<Act>, x: f32, y: f32, size: f32, on: Option<&str>, icon: &str, ink: &str| {
             let halo = s.halo;
@@ -848,6 +941,13 @@ impl Ui {
             y += 28.;
         }
     }
+}
+
+fn buttons(n: &Note) -> impl Iterator<Item = &(String, String)> {
+    n.actions.iter().filter(|a| a.0 != "default" && !a.1.is_empty()).take(3)
+}
+fn card(n: &Note) -> f32 {
+    if buttons(n).next().is_some() { CARD + ROW } else { CARD }
 }
 
 pub const LOCK: &str = "exec fable-lock";

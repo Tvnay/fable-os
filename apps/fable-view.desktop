@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Fable View
+GenericName=Image and Document Viewer
+Comment=Look at pictures and PDF documents
+Exec=fable-view %f
+Icon=fable-view
+Categories=Graphics;Viewer;Office;
+Keywords=photo;picture;image;pdf;document;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/tiff;image/x-icon;image/vnd.microsoft.icon;image/svg+xml;application/pdf;
+StartupNotify=true
+StartupWMClass=fable-view

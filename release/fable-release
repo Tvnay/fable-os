@@ -1,0 +1,6 @@
+#!/bin/sh
+# Arch's "filesystem" package owns these two files, so they are put back after each of its updates.
+set -e
+install -m644 /usr/share/fable-os/release/issue /etc/issue
+install -m644 /usr/share/fable-os/release/os-release /etc/os-release.new
+mv -f /etc/os-release.new /etc/os-release

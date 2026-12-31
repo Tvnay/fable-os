@@ -1,13 +1,13 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os)
-pkgver=0.5.0
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps)
+pkgver=0.6.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
-makedepends=(rust git clang breeze-icons pacman pam seatd libinput libdisplay-info mesa libxkbcommon pixman)
+makedepends=(rust git clang breeze-icons pacman pam seatd libinput libdisplay-info mesa libxkbcommon pixman mpv libpipewire)
 options=(!debug !lto)
 _src=$startdir/..
 
@@ -25,6 +25,8 @@ build() {
     (cd "$_src/notes" && cargo build --release --locked)
     (cd "$_src/terminal" && cargo build --release --locked)
     (cd "$_src/shell" && cargo build --release --locked)
+    (cd "$_src/installer" && cargo build --release --locked)
+    (cd "$_src/apps" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
 
@@ -36,6 +38,8 @@ check() {
     (cd "$_src/notes" && cargo test --release --locked)
     (cd "$_src/terminal" && cargo test --release --locked)
     (cd "$_src/shell" && cargo test --release --locked)
+    (cd "$_src/installer" && cargo test --release --locked)
+    (cd "$_src/apps" && cargo test --release --locked)
 }
 
 package_fable-art() {
@@ -57,13 +61,15 @@ package_fable-session() {
     pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu, control centre, welcome and lock screen in Rust'
     license=(GPL-3.0-only)
     depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-notes=$pkgver" "fable-terminal=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
-        networkmanager bluez-utils wireplumber libpulse pipewire-audio sound-theme-freedesktop power-profiles-daemon curl xdg-utils xdg-user-dirs
-        polkit pam swayidle grim xdg-desktop-portal-gtk plasma-integration fastfetch)
-    optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'plasma-systemmonitor: task manager')
+        networkmanager bluez-utils wireplumber libpulse libpipewire pipewire-audio sound-theme-freedesktop power-profiles-daemon curl xdg-utils xdg-user-dirs
+        polkit pam at-spi2-core espeak-ng swayidle grim wl-clipboard xdg-desktop-portal-gtk fastfetch)
+    optdepends=('xdg-desktop-portal-cosmic: screenshots taken by other apps' 'plasma-integration: KDE apps keep their colours')
     backup=(etc/pam.d/fable-lock)
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/fable-win" "$f/fable-win"
-    install -m755 "$t/fable-power" "$t/fable-polkit" "$t/fable-portal" "$f/"
+    install -m755 "$t/fable-power" "$t/fable-polkit" "$t/fable-portal" "$t/fable-share" "$f/"
+    install -m755 -Dt "$pkgdir/usr/bin" "$t/fable-speak"
+    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shot"
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$t/fable-welcome" "$_src/session/fable-session"
     install -Dm644 "$_src/session/fable-lock.pam" "$pkgdir/etc/pam.d/fable-lock"
     mkdir -p "$d/xdg"
@@ -92,6 +98,7 @@ package_fable-desktop() {
     install -m755 install.sh uninstall.sh "$f/"
     install -m644 layout.js "$f/"
     install -Dm755 "$startdir/fable-desktop" "$pkgdir/usr/bin/fable-desktop"
+    install -Dm644 "$startdir/first-login.desktop" "$pkgdir/etc/skel/.config/autostart/fable-desktop.desktop"
     install -Dm644 LICENSE "$s/licenses/$pkgname/LICENSE"
 }
 
@@ -185,11 +192,66 @@ package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" brave-bin fish fastfetch base-devel)
+    depends=("fable-session=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" "fable-apps=$pkgver" brave-bin fish fastfetch base-devel)
+    optdepends=('fable-desktop: the same look for KDE Plasma' 'fable-lens: its lens')
     backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
     install -Dm644 "$_src/desktop/terminal/config.jsonc" "$pkgdir/etc/xdg/fastfetch/config.jsonc"
     install -Dm644 "$_src/desktop/terminal/logo.txt" "$pkgdir/usr/share/fastfetch/logos/fable"
     install -Dm644 "$startdir/fable.fish" "$pkgdir/usr/share/fish/vendor_conf.d/fable.fish"
-    install -Dm644 "$startdir/first-login.desktop" "$pkgdir/etc/skel/.config/autostart/fable-desktop.desktop"
+}
+
+package_fable-release() {
+    pkgdesc='Name and services of Fable OS. Only for systems that are Fable OS'
+    license=(MIT GPL-3.0-only)
+    depends=(filesystem "fable-os=$pkgver" "fable-login=$pkgver" zram-generator sudo mkinitcpio plymouth grub btrfs-progs gsettings-desktop-schemas libgcc glibc)
+    cd "$_src/release"
+    install -Dm644 -t "$pkgdir/usr/share/fable-os/release" os-release issue
+    install -Dm755 -t "$pkgdir/usr/lib/fable-os" fable-release
+    install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" fable-release.hook
+    install -Dm644 fable.preset "$pkgdir/usr/lib/systemd/system-preset/80-fable.preset"
+    install -Dm644 -t "$pkgdir/usr/lib/systemd" zram-generator.conf
+    install -Dm644 "$_src/terminal/trident.svg" "$pkgdir/usr/share/pixmaps/fable-os.svg"
+    install -m755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-undo" "$pkgdir/usr/lib/fable-os/"
+    install -Dm644 fable-undo.hook "$pkgdir/usr/share/libalpm/hooks/00-fable-undo.hook"
+    install -Dm755 -t "$pkgdir/etc/grub.d" 11_fable_undo
+    install -Dm644 mkinitcpio.conf "$pkgdir/etc/mkinitcpio.conf.d/fable.conf"
+    install -dm750 "$pkgdir/etc/sudoers.d"
+    install -m440 sudoers "$pkgdir/etc/sudoers.d/fable-wheel"
+    install -Dm644 -t "$pkgdir/usr/share/glib-2.0/schemas" 90_fable.gschema.override
+    # packages/repo.sh writes it; without it the image leaves Fable's repository off.
+    if [ -e "$startdir/fable.asc" ]; then
+        local k=$pkgdir/usr/share/pacman/keyrings
+        mkdir -p "$k"
+        gpg --dearmor < "$startdir/fable.asc" > "$k/fable.gpg"
+        gpg --batch --with-colons --show-keys "$startdir/fable.asc" | awk -F: '$1 == "fpr" { print $10 ":4:"; exit }' > "$k/fable-trusted"
+        touch "$k/fable-revoked"
+    fi
+}
+
+package_fable-live() {
+    pkgdesc='Installer of Fable OS and what the live system needs. The installer removes it from the system it installs'
+    license=(GPL-3.0-only)
+    depends=("fable-release=$pkgver" arch-install-scripts mkinitcpio-archiso dosfstools networkmanager kbd fontconfig libgcc glibc)
+    local t=${CARGO_TARGET_DIR:-$srcdir/target}/release
+    install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-setup"
+    install -Dm755 -t "$pkgdir/usr/lib/fable-os" "$t/fable-install"
+    cd "$_src/installer"
+    install -Dm644 -t "$pkgdir/usr/share/fable-live" live/greetd.toml
+    install -Dm644 live/greetd.conf "$pkgdir/usr/lib/systemd/system/greetd.service.d/live.conf"
+    install -Dm644 live/fable-live.rules "$pkgdir/usr/share/polkit-1/rules.d/00-fable-live.rules"
+    install -Dm644 -t "$pkgdir/usr/share/applications" live/fable-setup.desktop
+    install -Dm644 "$_src/installer/ui/setup.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-setup.svg"
+}
+
+package_fable-apps() {
+    pkgdesc='Viewer, player, text editor, calculator, system monitor and tour of Fable OS'
+    license=(GPL-3.0-only)
+    depends=("fable-files=$pkgver" poppler mpv wl-clipboard glib2 fontconfig libgcc glibc)
+    local n
+    for n in view play text calc monitor tour; do
+        install -Dm755 -t "$pkgdir/usr/bin" "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-$n"
+        install -Dm644 -t "$pkgdir/usr/share/applications" "$_src/apps/fable-$n.desktop"
+        install -Dm644 "$_src/apps/ui/$n.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-$n.svg"
+    done
 }

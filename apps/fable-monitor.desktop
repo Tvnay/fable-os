@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Monitor
+GenericName=System Monitor
+Comment=What the computer is busy with, and how to end it
+Exec=fable-monitor
+Icon=fable-monitor
+Categories=System;Monitor;
+Keywords=task;manager;process;memory;cpu;ram;kill;
+StartupNotify=true
+StartupWMClass=fable-monitor

@@ -1,4 +1,4 @@
-import { Button, LineEdit, ListView, ScrollView, CheckBox, Spinner } from "std-widgets.slint";
+import { Button, LineEdit, ListView, ScrollView, CheckBox, Spinner, Palette } from "std-widgets.slint";
 
 export struct Row { app: int, title: string, summary: string, icon: image, has-icon: bool, sources: [string], picked: int, installed: bool, aur: bool, letter: string }
 export struct Fact { name: string, value: string }
@@ -67,6 +67,7 @@ component Tab inherits Rectangle {
 }
 
 export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Fable Store";
     icon: @image-url("store.svg");
     background: C.page;

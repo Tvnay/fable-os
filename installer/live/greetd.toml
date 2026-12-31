@@ -1,0 +1,11 @@
+# The live system goes straight to the desktop.
+[terminal]
+vt = 1
+
+[initial_session]
+command = "/usr/bin/fable-session"
+user = "live"
+
+[default_session]
+command = "/usr/lib/fable-os/fable-login"
+user = "greeter"

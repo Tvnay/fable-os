@@ -1,32 +1,35 @@
 //! What each page shows, and what happens when something on it is changed.
 //! A page is a list of rows. Everything here runs on the worker thread and may be slow.
-use crate::{conf::{self, Field}, hw, theme::{self, data_dirs}, wifi};
+use crate::{bluetooth, conf::{self, Field}, hw, theme::{self, data_dirs}, places, wifi};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
 
-pub const PAGES: [(&str, &str); 14] = [
+pub const PAGES: [(&str, &str); 16] = [
     ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("island", "Dynamic Island"), ("animations", "Animations"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
-    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("apps", "Default Apps"), ("users", "Users"), ("updates", "Updates"), ("about", "About"),
+    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("access", "Accessibility"), ("apps", "Default Apps"), ("users", "Users"), ("datetime", "Date & Language"), ("updates", "Updates"), ("about", "About"),
 ];
 /// What the search finds besides the names of the pages: page, setting, and other words for it.
-const FIND: [(&str, &str, &str); 42] = [
+const FIND: [(&str, &str, &str); 50] = [
     ("wifi", "Join a network", "internet password connect wireless hotspot"), ("wifi", "Forget a network", "internet remove"),
-    ("bluetooth", "Pair a device", "headphones earbuds mouse connect"),
+    ("wifi", "Hidden network", "join name internet"), ("bluetooth", "Pair a device", "headphones earbuds mouse connect"),
     ("appearance", "Theme", "colour color accent dark"), ("appearance", "Wallpaper", "background picture desktop photo"), ("appearance", "Dock size", "icons bigger smaller taskbar"),
     ("appearance", "Widgets", "clock calendar desktop"), ("appearance", "Put widgets back", "move position reset"), ("appearance", "Weather", "city forecast temperature"),
     ("island", "Glass style", "clear frosted black transparent notch"), ("island", "Blackness", "opacity transparent dark notch"), ("island", "While sound plays", "music wave bars visualiser audio"),
     ("island", "Show charging", "battery notch"), ("island", "Show calls", "microphone phone meeting notch"), ("island", "Timer", "alarm minutes countdown"),
     ("animations", "Jelly windows", "wobble wiggle move effect"), ("animations", "Minimise", "genie pour dock effect minimize"), ("animations", "Maximise", "effect maximize fullscreen"),
-    ("animations", "Open windows", "effect launch"), ("animations", "Speed", "slow fast effect"), ("animations", "Welcome writing", "hello login fable start"),
+    ("animations", "Open and close windows", "effect launch"), ("animations", "Speed", "slow fast effect"), ("animations", "Welcome writing", "hello login fable start"),
     ("display", "Brightness", "light screen dim"), ("display", "Resolution", "screen monitor size refresh rate hz"), ("display", "Scale", "bigger text zoom"), ("display", "Rotation", "turn screen"),
+    ("display", "Night light", "warm blue eyes sleep yellow evening"),
     ("sound", "Volume", "speaker loud mute headphones output"), ("sound", "Microphone", "input mute"),
     ("notifications", "Focus", "do not disturb silent quiet"),
     ("battery", "Power mode", "saver balanced plus ultra performance speed"), ("battery", "Lock the screen", "timeout idle minutes password"), ("battery", "Battery health", "capacity charge"),
     ("input", "Keyboard layout", "language typing"), ("input", "Key repeat", "delay speed typing"), ("input", "Touchpad", "tap click scrolling gestures"), ("input", "Mouse", "pointer speed left handed scrolling"),
+    ("access", "Screen reader", "blind read aloud speak voice orca"), ("access", "Reading speed", "voice slow fast"), ("access", "Zoom", "magnify bigger"),
     ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video"),
     ("users", "Password", "account change login"), ("users", "Add an account", "person family user"),
-    ("updates", "Check for updates", "upgrade new version packages"),
+    ("datetime", "Time zone", "clock city region"), ("datetime", "Set the time by itself", "clock internet automatic"), ("datetime", "Language", "locale region format translate"),
+    ("updates", "Check for updates", "upgrade new version packages undo go back"),
     ("about", "Computer name", "host rename"), ("about", "Memory and processor", "ram cpu version system info"),
 ];
 /// Place in `PAGES` and what to call it, best first.
@@ -47,10 +50,12 @@ pub fn search(query: &str) -> Vec<(usize, &'static str)> {
 }
 
 /// Settings with a list to pick from: file, and each choice with what is written for it. The first is the usual one.
-const PICKS: [(&str, &[(&str, &str)]); 4] = [
+const PICKS: [(&str, &[(&str, &str)]); 6] = [
     ("island-glass", &[("Black", ""), ("Clear glass", "clear"), ("Frosted glass", "frosted")]),
     ("island-wave", &[("Flowing wave", "wave"), ("Bars", "bars"), ("Nothing", "off")]),
     ("minimise-effect", &[("Pour into the dock", "genie"), ("Shrink", "scale"), ("None", "off")]),
+    ("speak-speed", &[("Normal", "175"), ("Slow", "130"), ("Fast", "260"), ("Very fast", "360")]),
+    ("night-hours", &[("8 pm to 6 am", "20-6"), ("10 pm to 7 am", "22-7"), ("Always", "0-24")]),
     ("animation-speed", &[("Normal", "normal"), ("Slow", "slow"), ("Fast", "fast")]),
 ];
 fn pick(file: &str, title: &str, sub: &str) -> Row {
@@ -75,7 +80,7 @@ fn animations() -> Rows {
         switch("jelly", "Jelly windows", "Windows wobble when you move them").head("Windows"),
         pick("minimise-effect", "Minimise", "How a window goes to its icon in the dock, and comes back"),
         switch("maximise-effect", "Maximise", "Windows glide to their new size"),
-        switch("open-effect", "Open windows", "New windows grow into place"),
+        switch("open-effect", "Open and close windows", "Windows grow into place and fade away"),
         pick("animation-speed", "Speed", ""),
         switch("welcome", "Welcome writing", "Writes “fable” in glass over your wallpaper after you log in").head("Login"),
     ]
@@ -86,9 +91,9 @@ pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetoot
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Kind { #[default] Info, Toggle, Slider, Choice, Button }
-/// A question before a button does its work. The answer becomes the button's value.
+/// A question before a button does its work. The answer becomes the button's value; with a `name`, a line asked first, it has two lines.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ask { pub title: String, pub text: String, pub button: String, pub field: Option<String>, pub secret: bool }
+pub struct Ask { pub title: String, pub text: String, pub button: String, pub field: Option<String>, pub secret: bool, pub name: &'static str }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: String, pub head: String, pub title: String, pub sub: String, pub kind: Kind, pub on: bool, pub value: f32,
@@ -105,7 +110,8 @@ fn choice<S: Into<String>>(id: &str, title: &str, sub: &str, choices: impl IntoI
 fn button(id: &str, title: &str, sub: &str, button: &str) -> Row { Row { id: id.into(), title: title.into(), sub: sub.into(), kind: Kind::Button, button: button.into(), ..Default::default() } }
 impl Row {
     fn head(mut self, head: &str) -> Self { self.head = head.into(); self }
-    fn ask(mut self, title: String, text: &str, button: &str, field: Option<&str>, secret: bool) -> Self { self.ask = Some(Ask { title, text: text.into(), button: button.into(), field: field.map(Into::into), secret }); self }
+    fn ask(mut self, title: String, text: &str, button: &str, field: Option<&str>, secret: bool) -> Self { self.ask = Some(Ask { title, text: text.into(), button: button.into(), field: field.map(Into::into), secret, name: "" }); self }
+    fn name(mut self, label: &'static str) -> Self { if let Some(a) = &mut self.ask { a.name = label } self }
     fn second(mut self, button: &str, title: String, text: &str) -> Self { self.second = button.into(); self.second_ask = Some(Ask { title, text: text.into(), button: button.into(), ..Default::default() }); self }
 }
 fn head_first(mut rows: Rows, head: &str) -> Rows { if let Some(r) = rows.first_mut() { r.head = head.into() } rows }
@@ -152,8 +158,14 @@ impl Sys {
             ],
             "battery" => self.battery(),
             "input" => input(),
+            "access" => vec![
+                toggle("switch|screen-reader", "Screen reader", "Reads aloud what you are on. Super Alt S turns it on and off anywhere", conf::flag("screen-reader", false)).head("Hearing the screen"),
+                pick("speak-speed", "Reading speed", ""),
+                info("Zoom", "Super and + or − make everything bigger or smaller").head("Seeing the screen"),
+            ],
             "apps" => apps(),
             "users" => self.users(),
+            "datetime" => datetime(),
             "updates" => updates(),
             _ => about(),
         }
@@ -171,7 +183,13 @@ impl Sys {
             "wifi-down" => done(run(&["nmcli", "con", "down", "uuid", x])),
             "wifi-forget" => done(run(&["nmcli", "con", "delete", "uuid", x])),
             "wifi-open" => done(run(&["nmcli", "--wait", "30", "dev", "wifi", "connect", x])),
-            "wifi-new" => wifi::connect(self.bus()?, x, v),
+            "wifi-new" => wifi::connect(self.bus()?, x, wifi::Login { password: v, ..Default::default() }),
+            "wifi-work" => {
+                let (user, password) = v.split_once('\n').unwrap_or((v, ""));
+                if user.trim().is_empty() || password.is_empty() { return Err("This network needs a user name and a password".into()) }
+                wifi::connect(self.bus()?, x, wifi::Login { user: user.trim(), password, hidden: false })
+            }
+            "wifi-hidden" => { let (name, password) = v.split_once('\n').unwrap_or((v, "")); wifi::connect(self.bus()?, name, wifi::Login { password, hidden: true, ..Default::default() }) }
 
             "bt" => {
                 if on(v) { let _ = run(&["rfkill", "unblock", "bluetooth"]); }
@@ -181,11 +199,7 @@ impl Sys {
             "bt-up" => done(run(&["bluetoothctl", "connect", x])).map_err(|_| "It did not answer. Is it switched on and close by?".into()),
             "bt-down" => done(run(&["bluetoothctl", "disconnect", x])),
             "bt-forget" => done(run(&["bluetoothctl", "remove", x])),
-            "bt-pair" => {
-                run(&["bluetoothctl", "--agent", "NoInputNoOutput", "pair", x]).map_err(|_| "Pairing did not work. Put the device in pairing mode and try again.".to_owned())?;
-                let _ = run(&["bluetoothctl", "trust", x]);
-                done(run(&["bluetoothctl", "connect", x]))
-            }
+            "bt-pair" => bluetooth::pair(x),
 
             "picture" => { conf::save("wallpaper", x)?; tell_shell(&["wallpaper", x]); Ok(String::new()) }
             // A theme brings its own wallpaper; without one of one's own the shell shows that.
@@ -207,6 +221,8 @@ impl Sys {
                 tell_shell(&["reload"]);
                 Ok(String::new())
             }
+            "night-light" => { conf::save(id, if on(v) { "on" } else { "off" })?; tell_shell(&["reload"]); Ok(String::new()) }
+            "night-warmth" => { conf::save(id, percent().trim_end_matches('%'))?; tell_shell(&["reload"]); Ok(String::new()) }
             "island-opacity" => { conf::save(id, &format!("{}", (v.parse::<f32>().unwrap_or(1.).clamp(0., 1.) * 100.).round()))?; tell_shell(&["reload"]); Ok(String::new()) }
             "timer" => match v.trim().parse::<u32>() {
                 Ok(m @ 1..=1440) => { run(&["fable-shell", "timer", &m.to_string()]).map_err(|_| "The timer needs the Fable desktop".to_owned())?; Ok(format!("The timer rings in {m} min")) }
@@ -249,7 +265,7 @@ impl Sys {
                 Ok(String::new())
             }
 
-            "layout" => { let l = layouts(); let mut k = conf::Keyboard::load(); k.layout = l.get(pick).ok_or("Unknown layout")?.0.clone(); k.save() }
+            "layout" => { let l = places::layouts(); let mut k = conf::Keyboard::load(); k.layout = l.get(pick).ok_or("Unknown layout")?.0.clone(); k.save() }
             "delay" => { let mut k = conf::Keyboard::load(); k.delay = (200. + v.parse::<f32>().unwrap_or(0.5) * 800.) as u32; k.save() }
             "rate" => { let mut k = conf::Keyboard::load(); k.rate = (10. + v.parse::<f32>().unwrap_or(0.4) * 50.) as u32; k.save() }
             "pad-natural" => conf::set_pointer(true, Field::Natural(on(v))),
@@ -284,8 +300,21 @@ impl Sys {
                 Ok(format!("{v} was added. Type a password for it in the terminal; the account cannot be used before that."))
             }
 
+            "ntp" => done(run_long(&["timedatectl", "set-ntp", if on(v) { "true" } else { "false" }])),
+            "zone" => done(run_long(&["timedatectl", "set-timezone", &zones().get(pick).ok_or("Unknown time zone")?.0])).inspect(|_| tell_shell(&["reload"])),
+            "clock" => done(run_long(&["timedatectl", "set-time", v.trim()])).map_err(|_| "Write the time like 2027-01-31 18:05".into()),
+            "language-new" if pick == 0 => Ok(String::new()),
+            "language" | "language-new" => {
+                let pick = if id == "language" { pick } else { pick - 1 };
+                let l = places::locales();
+                let me = std::env::current_exe().map_err(|e| e.to_string())?;
+                run_long(&["pkexec", &me.to_string_lossy(), "--language", &l.get(pick).ok_or("Unknown language")?.0])?;
+                Ok("Log out and in again to see everything in the new language.".into())
+            }
+
             "look" => { look_for_updates(); Ok(String::new()) }
             "store" => open(&["fable-store", "updates"]),
+            "undo-keep" => done(run_long(&["pkexec", "/usr/lib/fable-os/fable-undo", "keep"])).map(|_| "Done. Restart to use it as the normal system.".into()),
             "host" => {
                 let v = v.trim();
                 if v.is_empty() || v.len() > 63 || v.starts_with('-') || !v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') { return Err("Use letters, digits and - only".into()) }
@@ -393,16 +422,18 @@ fn wifi_page() -> Rows {
         let (does, b) = match (id, n.active) {
             (Some(id), true) => (format!("wifi-down|{id}"), "Disconnect"),
             (Some(id), false) => (format!("wifi-up|{id}"), "Connect"),
-            _ if n.security.contains("802.1X") => return info(&n.ssid, "Needs a company or school login, which Fable Settings cannot do yet"),
+            _ if n.security.contains("802.1X") => (format!("wifi-work|{}", n.ssid), "Connect"),
             _ => (format!("{}|{}", if n.security.is_empty() { "wifi-open" } else { "wifi-new" }, n.ssid), "Connect"),
         };
         let mut row = button(&does, &n.ssid, &format!("{signal} signal{}{}", if n.active { ", connected" } else { "" }, if n.security.is_empty() { ", not protected" } else { "" }), b);
         if does.starts_with("wifi-new") { row = row.ask(format!("Password for {}", n.ssid), "", "Connect", Some(""), true) }
+        if does.starts_with("wifi-work") { row = row.ask(format!("Log in to {}", n.ssid), "With your company or school account. Whether the network is really theirs cannot be checked, so only do this in a place you know.", "Connect", Some(""), true).name("User name") }
         if id.is_some() { row = row.second("Forget", format!("Forget {}?", n.ssid), "You will need its password to connect again.") }
         row
     }).collect();
     r.extend(head_first(nets, "Networks"));
     r.push(button("wifi-look", "Not in the list?", "", "Search again"));
+    r.push(button("wifi-hidden", "Hidden network", "One that does not show its name", "Join…").ask("Join a hidden network".into(), "Leave the password empty if it has none.", "Connect", Some(""), true).name("Name of the network"));
     r
 }
 
@@ -443,6 +474,9 @@ fn modes(screens: &[Value], name: &str) -> Vec<(String, String, bool)> {
 fn display() -> Rows {
     let mut r = vec![];
     if let Some((_, now, max)) = hw::backlight() { r.push(slider("bright", "Brightness", now / max)) }
+    let night = conf::flag("night-light", false);
+    r.push(toggle("night-light", "Night light", "Warmer colours in the evening are easier on the eyes", night).head("Night light"));
+    if night { r.extend([pick("night-hours", "When", ""), slider("night-warmth", "Warmth", conf::text("night-warmth").parse().unwrap_or(50.) / 100.)]) }
     let all = match screens() {
         Ok(v) if !v.is_empty() => v,
         _ => { r.push(info("Resolution and size", "Can only be changed in the Fable session")); return r }
@@ -483,15 +517,45 @@ fn sound() -> Rows {
     r
 }
 
-/// Code and name of every keyboard layout, by name.
-fn layouts() -> Vec<(String, String)> {
-    let t = fs::read_to_string("/usr/share/X11/xkb/rules/evdev.lst").unwrap_or_default();
-    let mut l: Vec<(String, String)> = t.lines().skip_while(|l| *l != "! layout").skip(1).take_while(|l| !l.starts_with('!')).filter_map(|l| l.trim().split_once(' ').map(|(a, b)| (a.into(), b.trim().into()))).collect();
+/// Time zones by name, with how they are shown.
+fn zones() -> Vec<(String, String)> {
+    let mut l: Vec<_> = places::zones().into_iter().map(|z| { let show = z.1.replace('_', " ").replace('/', " / "); (z.1, show) }).collect();
+    l.extend([("UTC".into(), "UTC".into())]);
     l.sort_by(|a, b| a.1.cmp(&b.1));
     l
 }
+fn datetime() -> Rows {
+    let t = get(&["timedatectl", "show"]);
+    let f = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=')).unwrap_or("").to_owned();
+    let (zone, auto) = (f("Timezone"), f("NTP") == "yes");
+    let l = zones();
+    let mut r = vec![
+        toggle("ntp", "Set the time by itself", "Asks a time server on the internet", auto).head("Date and time"),
+        choice("zone", "Time zone", "", l.iter().map(|z| z.1.clone()), l.iter().position(|z| z.0 == zone).unwrap_or(0)),
+    ];
+    if !auto { let now = get(&["date", "+%Y-%m-%d %H:%M"]); r.push(button("clock", "Date and time", &now, "Set…").ask("Date and time".into(), "Year-month-day, then hours and minutes", "Set", Some(&now), false)) }
+    let l = places::locales();
+    let now = get(&["localectl", "status"]).lines().find_map(|l| l.split_once("LANG=")).map_or(String::new(), |x| x.1.trim().replace(".utf8", ".UTF-8"));
+    match l.iter().position(|x| x.0 == now) {
+        Some(at) => r.push(choice("language", "Language", "Also decides how dates and numbers look. Fable's own apps speak English for now", l.iter().map(|x| x.1.clone()), at).head("Language")),
+        None => {
+            let names = std::iter::once(if now.is_empty() { "Not set".to_owned() } else { now }).chain(l.iter().map(|x| x.1.clone()));
+            r.push(choice("language-new", "Language", "Also decides how dates and numbers look. Fable's own apps speak English for now", names, 0).head("Language"));
+        }
+    }
+    r
+}
+/// Runs as administrator: makes the language ready and turns it on for everybody.
+pub fn set_language(code: &str) -> Result<(), String> {
+    if !places::locales().iter().any(|l| l.0 == code) { return Err(format!("{code} is not a language of this system")) }
+    let (file, line) = ("/etc/locale.gen", format!("{code} UTF-8"));
+    let old = fs::read_to_string(file).unwrap_or_default();
+    if !old.lines().any(|l| l.trim() == line) { fs::write(file, format!("{}\n{line}\n", old.trim_end())).map_err(|e| format!("{file}: {e}"))? }
+    run_long(&["locale-gen"])?;
+    run_long(&["localectl", "set-locale", &format!("LANG={code}")]).map(|_| ())
+}
 fn input() -> Rows {
-    let (k, l) = (conf::Keyboard::load(), layouts());
+    let (k, l) = (conf::Keyboard::load(), places::layouts());
     let (pad, mouse) = (conf::Pointer::load(true), conf::Pointer::load(false));
     vec![
         choice("layout", "Layout", "", l.iter().map(|x| x.1.clone()), l.iter().position(|x| x.0 == k.layout).unwrap_or(0)).head("Keyboard"),
@@ -544,7 +608,10 @@ fn updates() -> Rows {
     ONCE.call_once(look_for_updates);
     let state = UPDATES.lock().unwrap().clone();
     let flat = "Apps from Flathub and the AUR are in Fable Store";
-    match state {
+    // Only filled when an older system was chosen in the boot menu.
+    let old = get(&["/usr/lib/fable-os/fable-undo", "state"]);
+    let old = (!old.trim().is_empty()).then(|| button("undo-keep", &format!("This is the system from {}", old.trim()), "The next start brings the newer one back. Your files are the same in both.", "Keep this one"));
+    let news = match state {
         None => vec![info("Checking for updates…", "")],
         Some(Err(e)) => vec![button("look", &e, "Check your internet connection", "Try again")],
         Some(Ok(l)) if l.is_empty() => vec![button("look", "The system is up to date", flat, "Check again")],
@@ -554,7 +621,8 @@ fn updates() -> Rows {
             if l.len() > 60 { r.push(info(&format!("and {} more", l.len() - 60), "")) }
             r
         }
-    }
+    };
+    old.into_iter().chain(news).collect()
 }
 
 fn gb(kb: f64) -> String { format!("{:.1} GB", kb * 1024. / 1e9) }
@@ -572,7 +640,7 @@ fn about() -> Rows {
     let model = if product.starts_with(&maker) { product } else { format!("{maker} {product}") };
     let mut r = vec![
         info("Fable OS", &version.split_once(' ').map_or("Not installed as a package".into(), |v| format!("Version {}", v.1))),
-        info("Built on", &find(&read("/etc/os-release"), "PRETTY_NAME")),
+        info("Based on", &Some(find(&read("/etc/os-release"), "PRETTY_NAME")).filter(|n| n != "Fable OS").unwrap_or("Arch Linux".into())),
         info("Kernel", read("/proc/sys/kernel/osrelease").trim()),
         button("host", "Name", &host, "Rename…").head("This computer").ask("Name of this computer".into(), "Other devices see it on the network.", "Save", Some(&host), false),
         info("Model", &model), info("Processor", &find(&read("/proc/cpuinfo"), "model name")), info("Graphics", &gpu.join(", ")), info("Memory", &gb(mem)),
@@ -616,6 +684,12 @@ pub const LOOK: Duration = Duration::from_secs(4);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_page_has_its_icon() {
+        let ui = include_str!("../ui/app.slint");
+        let list = |name: &str| ui.split_once(name).unwrap().1.split(']').next().unwrap();
+        assert_eq!((list("tiles: [").matches('#').count(), list("glyphs: [").matches('"').count() / 2), (PAGES.len(), PAGES.len()));
+    }
     #[test] fn lists_modes_best_first() {
         let v: Vec<Value> = serde_json::from_str(r#"[{"name":"eDP-1","modes":[{"width":800,"height":600,"refresh":60.0,"current":false},{"width":1366,"height":768,"refresh":60.059,"current":true}]}]"#).unwrap();
         assert_eq!(modes(&v, "eDP-1"), [("1366 × 768, 60.06 Hz".into(), "1366x768@60.059Hz".into(), true), ("800 × 600, 60 Hz".into(), "800x600@60Hz".into(), false)]);

@@ -1,0 +1,76 @@
+import { LineEdit, TextEdit, Palette } from "std-widgets.slint";
+import { C, Label, Btn, Ask } from "kit.slint";
+export { C }
+export component App inherits Window {
+    title: (changed-text ? "• " : "") + name + " – Fable Text"; icon: @image-url("text.svg"); background: C.page; default-font-size: 13px;
+    preferred-width: 780px; preferred-height: 560px; min-width: 420px; min-height: 280px;
+    in property <string> name: "Untitled";
+    in property <string> place;
+    in property <bool> changed-text;
+    in property <string> said;
+    in property <string> count;
+    in-out property <length> letters: 14px;
+    in-out property <bool> mono;
+    in-out property <bool> wrap: true;
+    in-out property <bool> finding;
+    in property <string> ask-title;
+    in property <string> ask-text;
+    in property <[string]> ask-answers;
+    in-out property <string> body <=> edit.text;
+    in-out property <string> query;
+    in-out property <string> other;
+    callback do(string);
+    callback edited();
+    callback answer(int);
+    callback find(int);          // 1 next, -1 previous
+    callback replace(bool);      // true: all of them
+    public function select(a: int, b: int) { edit.set-selection-offsets(a, b); }
+    public function focus-text() { edit.focus(); }
+    function open-find() { finding = true; look.focus(); look.select-all(); }
+    init => { Palette.color-scheme = ColorScheme.dark; edit.focus(); }
+    FocusScope {
+        capture-key-pressed(e) => {
+            if root.ask-title != "" { return reject; }
+            if e.text == Key.Escape && root.finding { root.finding = false; edit.focus(); return accept; }
+            if e.text == Key.F3 { root.find(e.modifiers.shift ? -1 : 1); return accept; }
+            if e.modifiers.control && !e.modifiers.alt {
+                if e.text == "s" { root.do("save"); return accept; }
+                if e.text == "S" { root.do("save-as"); return accept; }
+                if e.text == "o" { root.do("open"); return accept; }
+                if e.text == "n" { root.do("new"); return accept; }
+                if e.text == "q" || e.text == "w" { root.do("close"); return accept; }
+                if e.text == "f" || e.text == "h" { root.open-find(); return accept; }
+                if e.text == "+" || e.text == "=" { root.letters = min(40px, root.letters + 1px); return accept; }
+                if e.text == "-" { root.letters = max(8px, root.letters - 1px); return accept; }
+                if e.text == "0" { root.letters = 14px; return accept; }
+            }
+            reject
+        }
+        VerticalLayout {
+            HorizontalLayout { height: 46px; padding: 8px; spacing: 6px;
+                Btn { text: "New"; clicked => { root.do("new"); } }
+                Btn { text: "Open…"; clicked => { root.do("open"); } }
+                Btn { text: "Save"; strong: root.changed-text; clicked => { root.do("save"); } }
+                Btn { text: "Save as…"; clicked => { root.do("save-as"); } }
+                Rectangle { horizontal-stretch: 1; }
+                Btn { text: "Find"; on: root.finding; clicked => { if root.finding { root.finding = false; edit.focus(); } else { root.open-find(); } } }
+                Btn { text: "Wrap"; on: root.wrap; clicked => { root.wrap = !root.wrap; } }
+                Btn { text: "Code"; on: root.mono; clicked => { root.mono = !root.mono; } }
+            }
+            HorizontalLayout { visible: root.finding; height: root.finding ? 40px : 0px; padding-left: 8px; padding-right: 8px; padding-bottom: 8px; spacing: 6px;
+                look := LineEdit { horizontal-stretch: 1; placeholder-text: "Find"; accessible-label: "Find"; text <=> root.query; accepted => { root.find(1); } }
+                Btn { text: "Previous"; clicked => { root.find(-1); } }
+                Btn { text: "Next"; clicked => { root.find(1); } }
+                LineEdit { horizontal-stretch: 1; placeholder-text: "Replace with"; accessible-label: "Replace with"; text <=> root.other; accepted => { root.replace(false); } }
+                Btn { text: "Replace"; clicked => { root.replace(false); } }
+                Btn { text: "All"; clicked => { root.replace(true); } }
+            }
+            edit := TextEdit { vertical-stretch: 1; font-size: root.letters; font-family: root.mono ? "Adwaita Mono" : ""; wrap: root.wrap ? word-wrap : no-wrap; accessible-label: root.name; edited => { root.edited(); } }
+            HorizontalLayout { height: 26px; padding-left: 12px; padding-right: 12px; spacing: 10px;
+                Label { horizontal-stretch: 1; text: root.said != "" ? root.said : root.place; color: root.said != "" ? #ffd6a0 : C.dim; font-size: 12px; }
+                Label { text: root.count; color: C.dim; font-size: 12px; }
+            }
+        }
+    }
+    if root.ask-title != "": Ask { title: root.ask-title; text: root.ask-text; answers: root.ask-answers; answer(i) => { root.answer(i); } }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tour of Fable OS
+GenericName=Introduction
+Comment=Shows where things are
+Exec=fable-tour
+Icon=fable-tour
+Categories=Utility;Documentation;
+Keywords=help;welcome;start;keys;shortcuts;
+StartupNotify=true
+StartupWMClass=fable-tour

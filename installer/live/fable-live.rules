@@ -1,0 +1,4 @@
+// The live system has no passwords. The installer removes this file from the system it installs.
+polkit.addRule(function (action, subject) {
+    if (subject.user == "live" && subject.local && subject.active) return polkit.Result.YES;
+});

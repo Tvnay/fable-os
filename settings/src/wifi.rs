@@ -28,15 +28,22 @@ pub fn known() -> Vec<(String, String)> {
 const NM: &str = "org.freedesktop.NetworkManager";
 fn proxy<'a>(c: &'a Connection, path: &str, part: &str) -> zbus::Result<Proxy<'a>> { Proxy::new(c, NM, path.to_owned(), if part.is_empty() { NM.to_owned() } else { format!("{NM}.{part}") }) }
 
-/// Connects to a protected network for the first time. A wrong password leaves nothing behind.
-pub fn connect(c: &Connection, ssid: &str, password: &str) -> Done {
-    if !(8..=63).contains(&password.len()) { return Err("A Wi-Fi password has 8 to 63 characters".into()) }
+/// How to join: a password alone, or a company's or school's user name with it. A hidden network does not say its name by itself.
+#[derive(Default)]
+pub struct Login<'a> { pub user: &'a str, pub password: &'a str, pub hidden: bool }
+/// Connects to a network for the first time. A wrong password leaves nothing behind.
+pub fn connect(c: &Connection, ssid: &str, l: Login) -> Done {
+    if ssid.is_empty() || ssid.len() > 32 { return Err("The name of a network has 1 to 32 characters".into()) }
+    let open = l.hidden && l.password.is_empty();
+    if l.user.is_empty() && !open && !(8..=63).contains(&l.password.len()) { return Err("A Wi-Fi password has 8 to 63 characters".into()) }
     let say = |e: zbus::Error| e.to_string();
     let nm = proxy(c, "/org/freedesktop/NetworkManager", "").map_err(say)?;
     let mut best: Option<(u8, OwnedObjectPath, OwnedObjectPath, u32)> = None;
+    let mut radio = None;
     for dev in nm.call::<_, _, Vec<OwnedObjectPath>>("GetDevices", &()).map_err(say)? {
         // 2 is Wi-Fi.
         if proxy(c, &dev, "Device").and_then(|p| p.get_property::<u32>("DeviceType")).ok() != Some(2) { continue }
+        radio.get_or_insert(dev.clone());
         for ap in proxy(c, &dev, "Device.Wireless").and_then(|p| p.get_property::<Vec<OwnedObjectPath>>("AccessPoints")).unwrap_or_default() {
             let Ok(p) = proxy(c, &ap, "AccessPoint") else { continue };
             if p.get_property::<Vec<u8>>("Ssid").unwrap_or_default() != ssid.as_bytes() { continue }
@@ -44,10 +51,16 @@ pub fn connect(c: &Connection, ssid: &str, password: &str) -> Done {
             if best.as_ref().is_none_or(|b| strength > b.0) { best = Some((strength, dev.clone(), ap, p.get_property::<u32>("WpaFlags").unwrap_or(0) | p.get_property::<u32>("RsnFlags").unwrap_or(0))) }
         }
     }
-    let (_, dev, ap, flags) = best.ok_or("This network is out of reach now")?;
+    // Any access point ("/") when the name is hidden; the network is then asked for by name.
+    let (_, dev, ap, flags) = if l.hidden { (0, radio.ok_or("This computer has no Wi-Fi")?, OwnedObjectPath::default(), 0x100) } else { best.ok_or("This network is out of reach now")? };
     // 0x100 is WPA2 with a password. Without it only WPA3 is left.
-    let kind = if flags & 0x100 != 0 { "wpa-psk" } else { "sae" };
-    let settings: HashMap<&str, HashMap<&str, Value>> = HashMap::from([("802-11-wireless-security", HashMap::from([("key-mgmt", kind.into()), ("psk", password.into())]))]);
+    let kind = if !l.user.is_empty() { "wpa-eap" } else if flags & 0x100 != 0 { "wpa-psk" } else { "sae" };
+    let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
+    if !open { settings.insert("802-11-wireless-security", HashMap::from([("key-mgmt", kind.into())])); }
+    if l.hidden { settings.insert("802-11-wireless", HashMap::from([("ssid", ssid.as_bytes().to_vec().into()), ("hidden", true.into())])); }
+    if !l.user.is_empty() {
+        settings.insert("802-1x", HashMap::from([("eap", vec!["peap"].into()), ("phase2-auth", "mschapv2".into()), ("identity", l.user.into()), ("password", l.password.into())]));
+    } else if !open { settings.get_mut("802-11-wireless-security").unwrap().insert("psk", l.password.into()); }
     let (saved, active): (OwnedObjectPath, OwnedObjectPath) = nm.call("AddAndActivateConnection", &(settings, &dev, &ap)).map_err(say)?;
     let end = Instant::now() + Duration::from_secs(35);
     let mut state = 0;

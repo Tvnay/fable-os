@@ -1,0 +1,11 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = filesystem
+Target = fable-release
+
+[Action]
+Description = Naming this system Fable OS...
+When = PostTransaction
+Exec = /usr/lib/fable-os/fable-release

@@ -8,6 +8,7 @@
     Terminal: "trident",
     WebBrowser: "brave",
     HomeFolder: "fable-files",
+    ScreenReader: "fable-shell speak",
     Screenshot: "fable-shell screenshot",
     WindowSwitcher: "fable-shell switch",
     WindowSwitcherPrevious: "fable-shell switch",

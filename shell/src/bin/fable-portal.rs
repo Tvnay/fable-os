@@ -1,4 +1,16 @@
-//! When an app wants to open or save a file, Fable Files asks for it. The desktop portal calls this over D-Bus.
+//! When an app wants to open or save a file, Fable Files asks for it; when one wants to share the screen, `fable-share` does.
+//! The desktop portal calls this over D-Bus.
+#[allow(dead_code)] // the shell uses the rest
+#[path = "../apps.rs"]
+mod apps;
+#[path = "../cast.rs"]
+mod cast;
+#[allow(dead_code)]
+#[path = "../draw.rs"]
+mod draw;
+#[allow(dead_code)]
+#[path = "../theme.rs"]
+mod theme;
 #[path = "../window.rs"]
 mod window;
 
@@ -8,7 +20,10 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
@@ -19,8 +34,17 @@ fn main() -> zbus::Result<()> {
     let messages = zbus::blocking::MessageIterator::from(&bus);
     bus.request_name("org.freedesktop.impl.portal.desktop.fable")?;
     let open: Arc<window::Open> = Default::default();
+    let shares: Shares = Default::default();
+    let _ = bus.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", Some("org.freedesktop.DBus"), "AddMatch", &"type='signal',interface='org.freedesktop.Notifications',member='ActionInvoked'");
     for m in messages {
         let m = m?;
+        if m.message_type() == zbus::message::Type::Signal && m.header().member().is_some_and(|x| x == "ActionInvoked") {
+            let note = m.body().deserialize::<(u32, String)>().map_or(0, |b| b.0);
+            let l = shares.lock().unwrap();
+            if let Some((_, s)) = l.iter().find(|(_, s)| note != 0 && s.note == note) {
+                s.stop();
+            }
+        }
         if m.message_type() != zbus::message::Type::MethodCall {
             continue;
         }
@@ -42,8 +66,51 @@ fn main() -> zbus::Result<()> {
                     let _ = bus.reply(&m.header(), &(uris.is_none() as u32, results));
                 });
             }
+            "CreateSession" | "SelectSources" => {
+                let b = m.body();
+                let named = b.deserialize::<(OwnedObjectPath, OwnedObjectPath, String, Options)>();
+                let Ok((_, session, _, o)) = named else {
+                    bus.reply_error(&h, "org.freedesktop.DBus.Error.InvalidArgs", &"")?;
+                    continue;
+                };
+                let mut l = shares.lock().unwrap();
+                let s = l.entry(session.to_string()).or_default();
+                if what == "SelectSources" {
+                    s.kinds = get(&o, "types").unwrap_or(SCREEN);
+                    s.many = get(&o, "multiple").unwrap_or(false);
+                    s.pointer = get::<u32>(&o, "cursor_mode").unwrap_or(1) == POINTER_IN_PICTURE;
+                }
+                drop(l);
+                bus.reply(&h, &(0u32, HashMap::from([("session_id", Value::from(session.as_str()))])))?;
+            }
+            "Start" => {
+                let Ok((handle, session, app, _, _)) = m.body().deserialize::<(OwnedObjectPath, OwnedObjectPath, String, String, Options)>() else {
+                    bus.reply_error(&h, "org.freedesktop.DBus.Error.InvalidArgs", &"")?;
+                    continue;
+                };
+                open.lock().unwrap().insert(handle.to_string(), None);
+                let (bus, m, open, shares) = (bus.clone(), m.clone(), open.clone(), shares.clone());
+                std::thread::spawn(move || {
+                    let streams = share(&bus, &open, &shares, handle.as_str(), session.as_str(), &app);
+                    let results = if streams.is_empty() { HashMap::new() } else { HashMap::from([("streams", Value::from(streams.clone()))]) };
+                    let _ = bus.reply(&m.header(), &(streams.is_empty() as u32, results));
+                });
+            }
+            "Get" | "GetAll" if h.interface().is_some_and(|i| i == "org.freedesktop.DBus.Properties") => {
+                let all = [("AvailableSourceTypes", SCREEN | WINDOW), ("AvailableCursorModes", 1 | POINTER_IN_PICTURE), ("version", 4)];
+                match m.body().deserialize::<(String, String)>().ok().filter(|_| what == "Get") {
+                    Some((_, name)) => match all.iter().find(|p| p.0 == name) {
+                        Some(p) => bus.reply(&h, &Value::from(p.1))?,
+                        None => bus.reply_error(&h, "org.freedesktop.DBus.Error.UnknownProperty", &"")?,
+                    },
+                    None => bus.reply(&h, &all.iter().map(|p| (p.0, Value::from(p.1))).collect::<HashMap<_, _>>())?,
+                };
+            }
             // The app has gone, or does not want to know any more.
             "Close" => {
+                if let Some(s) = shares.lock().unwrap().get(h.path().map_or("", |p| p.as_str())) {
+                    s.stop();
+                }
                 window::stop(&open, h.path().map_or("", |p| p.as_str()));
                 bus.reply(&h, &())?;
             }
@@ -51,6 +118,97 @@ fn main() -> zbus::Result<()> {
         }
     }
     Ok(())
+}
+
+// ---- Sharing the screen
+
+const SCREEN: u32 = 1;
+const WINDOW: u32 = 2;
+const POINTER_IN_PICTURE: u32 = 2;
+/// One app's sharing, by the name of its session.
+#[derive(Default)]
+struct Share {
+    kinds: u32,
+    many: bool,
+    pointer: bool,
+    stop: Arc<AtomicBool>,
+    /// The notification that says so.
+    note: u32,
+}
+impl Share {
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+type Shares = Arc<Mutex<HashMap<String, Share>>>;
+type Stream = (u32, HashMap<String, Value<'static>>);
+
+/// Asks what to share and starts it. Nothing means that somebody said no.
+// shortcut: it asks every time; keeping the answer for an app (`restore_data`) can come when somebody misses it
+fn share(bus: &zbus::blocking::Connection, open: &window::Open, shares: &Shares, handle: &str, session: &str, app: &str) -> Vec<Stream> {
+    let (kinds, many, pointer, stop) = match shares.lock().unwrap().get(session) {
+        Some(s) => (s.kinds, s.many, s.pointer, s.stop.clone()),
+        None => return vec![],
+    };
+    let (screens, windows) = cast::all().unwrap_or_else(|e| {
+        eprintln!("fable-portal: {e}");
+        Default::default()
+    });
+    let mut apps = apps::Apps::load();
+    let name = apps.of_window(app).map(|a| a.name.clone()).unwrap_or_else(|| if app.is_empty() { "An app".into() } else { app.into() });
+    let clean = |t: &str| t.replace(['\t', '\n'], " ");
+    let mut list: Vec<(cast::What, String)> = vec![];
+    if kinds & SCREEN != 0 {
+        for (i, s) in screens.iter().enumerate() {
+            let title = if screens.len() == 1 { "Whole screen".into() } else { format!("Screen {}", i + 1) };
+            list.push((cast::What::Screen(s.name.clone()), format!("{title}\t{}\t", clean(&s.about))));
+        }
+    }
+    if kinds & WINDOW != 0 {
+        for w in &windows {
+            let of = apps.of_window(&w.app).cloned();
+            let icon = of.as_ref().and_then(|a| apps.icon(&a.icon)).map(|i| i.0.display().to_string()).unwrap_or_default();
+            let of = of.map_or(w.app.clone(), |a| a.name);
+            list.push((cast::What::Window(w.id.clone()), format!("{}\t{}\t{icon}", clean(if w.title.is_empty() { &of } else { &w.title }), clean(&of))));
+        }
+    }
+    let lines = list.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join("\n");
+    let picker = std::env::current_exe().ok().map(|e| e.with_file_name("fable-share")).filter(|p| p.exists()).unwrap_or("fable-share".into());
+    let Some(out) = window::run(open, handle, Command::new(picker).arg(&name).args(many.then_some("--many")), &lines) else { return vec![] };
+
+    let picked = picks(&out, list.len(), many);
+    let left = Arc::new(std::sync::atomic::AtomicUsize::new(picked.len()));
+    let mut streams: Vec<Stream> = vec![];
+    for i in picked {
+        let what = list[i].0.clone();
+        let kind = if matches!(what, cast::What::Screen(_)) { SCREEN } else { WINDOW };
+        let (bus, shares, session, left) = (bus.clone(), shares.clone(), session.to_owned(), left.clone());
+        let over = move || {
+            // The last one to end takes the session with it.
+            if left.fetch_sub(1, Ordering::Relaxed) == 1 {
+                let note = shares.lock().unwrap().remove(&session).map_or(0, |s| s.note);
+                let _ = bus.call_method(Some(NOTES), "/org/freedesktop/Notifications", Some(NOTES), "CloseNotification", &note);
+                let _ = bus.emit_signal(None::<&str>, session.as_str(), "org.freedesktop.impl.portal.Session", "Closed", &());
+            }
+        };
+        if let Some((node, (w, h))) = cast::start(what, pointer, stop.clone(), over) {
+            streams.push((node, HashMap::from([("size".into(), Value::from((w as i32, h as i32))), ("source_type".into(), kind.into())])));
+        }
+    }
+    if !streams.is_empty() {
+        let hints = HashMap::from([("urgency", Value::from(2u8))]);
+        let said = (&name, 0u32, "fable-settings", "Your screen is shared", format!("{name} can see what you chose."), vec!["stop", "Stop sharing"], hints, 0i32);
+        let note = bus.call_method(Some(NOTES), "/org/freedesktop/Notifications", Some(NOTES), "Notify", &said).ok().and_then(|r| r.body().deserialize::<u32>().ok()).unwrap_or(0);
+        if let Some(s) = shares.lock().unwrap().get_mut(session) {
+            s.note = note
+        }
+    }
+    streams
+}
+const NOTES: &str = "org.freedesktop.Notifications";
+/// The numbers `fable-share` printed that are in the list.
+fn picks(out: &[u8], of: usize, many: bool) -> Vec<usize> {
+    String::from_utf8_lossy(out).lines().filter_map(|l| l.parse().ok()).filter(|i| *i < of).take(if many { of } else { 1 }).collect()
 }
 
 fn get<T: TryFrom<OwnedValue>>(o: &Options, key: &str) -> Option<T> {
@@ -121,6 +279,10 @@ mod tests {
         assert_eq!(q, ["--pick", "many", "--title", "Attach", "--button", "Attach", "--name", "", "--suit", "image/png *.jpg", "/usr"]);
         let o = options(vec![("current_name", "a b.txt".into())]);
         assert_eq!(question("SaveFile", "", &o)[1..8].iter().filter(|s| !s.is_empty()).last().unwrap(), "a b.txt");
+    }
+    #[test]
+    fn shares_only_what_was_listed() {
+        assert_eq!((picks(b"2\n0\n9\nx\n", 3, true), picks(b"2\n0\n", 3, false), picks(b"", 3, true)), (vec![2, 0], vec![2], vec![]));
     }
     #[test]
     fn answers_with_addresses() {

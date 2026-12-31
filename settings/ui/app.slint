@@ -1,4 +1,4 @@
-import { LineEdit, ComboBox, ScrollView } from "std-widgets.slint";
+import { LineEdit, ComboBox, ScrollView, Palette } from "std-widgets.slint";
 
 export struct Item { id: string, head: string, title: string, sub: string, kind: int, on: bool, value: float, choices: [string], pick: int, button: string, second: string, first: bool, last: bool }
 export struct Hit { page: int, name: string }
@@ -13,7 +13,7 @@ export global C {
     in property <color> side-top: #63333d;
     in property <color> side-middle: #46263f;
     in property <color> side-low: #34213a;
-    out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #17181c, #12a594, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #ef8a17, #3f8fd6, #6a6f7b, #55585f];
+    out property <[brush]> tiles: [#0a84ff, #0a6fe0, #8e5cf0, #17181c, #12a594, #2b9fd8, #f0457a, #e8483c, #2fae4e, #7d828e, #1f7ae0, #ef8a17, #3f8fd6, #c2557a, #6a6f7b, #55585f];
     out property <[string]> glyphs: [
         "M3 9.5C8 5 16 5 21 9.5M6 13C9.5 10 14.5 10 18 13M9 16.5C11 15 13 15 15 16.5M12 19.6V19.7",
         "M7 7.5L17 16.5L12 21V3L17 7.5L7 16.5",
@@ -25,8 +25,10 @@ export global C {
         "M6 17V11A6 6 0 0 1 18 11V17L19.5 18.5H4.5ZM10 21H14",
         "M3 8H19V16H3ZM21.5 11V13M6 11V13M9 11V13M12 11V13",
         "M3 6H21V18H3ZM7 10V10.1M10.3 10V10.1M13.7 10V10.1M17 10V10.1M8 14.5H16",
+        "M12 3.5V3.6M4.5 8L12 9.5L19.5 8M12 9.5V14L8.5 20.5M12 14L15.5 20.5",
         "M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z",
         "M12 4A4 4 0 1 0 12 12A4 4 0 1 0 12 4M4.500 20.5C5 13.5 19 13.5 19.5 20.5",
+        "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 7V12L15.5 14",
         "M19 12A7 7 0 1 1 16.5 6.600M17 2.5V7H12.5",
         "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3M12 11V16.5M12 7.2V7.3"
     ];
@@ -128,6 +130,7 @@ component Line inherits Rectangle {
 }
 
 export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Fable Settings"; icon: @image-url("settings.svg");
     preferred-width: 860px; preferred-height: 540px; min-width: 640px; min-height: 380px;
     background: C.page; default-font-size: 13px;
@@ -144,6 +147,7 @@ export component App inherits Window {
     in property <string> ask-text;
     in property <string> ask-button;
     in property <string> ask-other: "Cancel";
+    in property <string> ask-name;
     in property <bool> ask-field;
     in property <bool> ask-secret;
     callback show(int);
@@ -153,8 +157,9 @@ export component App inherits Window {
     callback picture(string);
     callback look(string);
     callback answer(bool, string);
+    function said(text: string) { root.answer(true, root.ask-name == "" ? text : first.text + "\n" + text); }
     public function top() { view.content-y = 0; }
-    public function ask-focus(text: string) { field.text = text; if root.ask-field { field.focus(); field.select-all(); } else { yes.focus(); } }
+    public function ask-focus(text: string) { field.text = text; first.text = ""; if root.ask-name != "" { first.focus(); } else if root.ask-field { field.focus(); field.select-all(); } else { yes.focus(); } }
 
     HorizontalLayout {
         Rectangle {
@@ -276,12 +281,14 @@ export component App inherits Window {
                 padding: 20px; spacing: 12px;
                 Text { text: root.ask; color: C.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
                 if root.ask-text != "": Text { text: root.ask-text; color: C.dim; font-size: 12.5px; wrap: word-wrap; }
-                field := LineEdit { visible: root.ask-field; height: root.ask-field ? 32px : 0px; input-type: root.ask-secret ? InputType.password : InputType.text; accessible-label: root.ask; accepted(t) => { root.answer(true, t); }
+                first := LineEdit { visible: root.ask-name != ""; height: root.ask-name != "" ? 32px : 0px; placeholder-text: root.ask-name; accessible-label: root.ask-name; accepted => { field.focus(); }
+                    key-pressed(e) => { if e.text == Key.Escape { root.answer(false, ""); return accept; } reject } }
+                field := LineEdit { placeholder-text: root.ask-name != "" ? "Password" : ""; visible: root.ask-field; height: root.ask-field ? 32px : 0px; input-type: root.ask-secret ? InputType.password : InputType.text; accessible-label: root.ask; accepted(t) => { root.said(t); }
                     key-pressed(e) => { if e.text == Key.Escape { root.answer(false, ""); return accept; } reject } }
                 HorizontalLayout {
                     spacing: 8px; alignment: end;
                     no := Btn { text: root.ask-other; clicked => { root.answer(false, ""); } }
-                    yes := Btn { strong: true; text: root.ask-button; clicked => { root.answer(true, field.text); } }
+                    yes := Btn { strong: true; text: root.ask-button; clicked => { root.said(field.text); } }
                 }
             }
         }

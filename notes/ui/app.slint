@@ -1,4 +1,4 @@
-import { ScrollView, ListView } from "std-widgets.slint";
+import { ScrollView, ListView, Palette } from "std-widgets.slint";
 
 export struct Row { title: string, date: string, line: string }
 
@@ -54,6 +54,7 @@ component Page inherits Rectangle {
 }
 
 export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
     title: "Fable Notes";
     icon: @image-url("notes.svg");
     background: C.page;

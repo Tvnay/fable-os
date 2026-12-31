@@ -221,8 +221,8 @@ impl Apps {
 
 fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
     // Drawn as a tile already, or an icon the user wants untouched.
-    const OWN: [&str; 9] = ["trident", "brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "fable-notes", "fable-stickies", "echo-music"];
-    let look = if OWN.contains(&name) { Look::Plain } else { Look::Tile };
+    const OWN: [&str; 4] = ["trident", "brave-browser", "brave-desktop", "echo-music"];
+    let look = if name.starts_with("fable-") || OWN.contains(&name) { Look::Plain } else { Look::Tile };
     if name.starts_with('/') {
         return Path::new(name).exists().then(|| (name.into(), look));
     }

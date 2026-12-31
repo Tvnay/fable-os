@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Player
+GenericName=Music and Video Player
+Comment=Play music and videos
+Exec=fable-play %F
+Icon=fable-play
+Categories=AudioVideo;Player;Audio;Video;
+Keywords=song;music;film;movie;video;sound;
+MimeType=audio/mpeg;audio/mp4;audio/aac;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/wav;audio/x-wav;audio/vnd.wave;audio/x-ms-wma;audio/x-aiff;audio/webm;audio/x-matroska;video/mp4;video/mpeg;video/quicktime;video/x-matroska;video/webm;video/x-msvideo;video/vnd.avi;video/x-ms-wmv;video/x-flv;video/ogg;video/3gpp;video/mp2t;
+StartupNotify=true
+StartupWMClass=fable-play

@@ -1,0 +1,40 @@
+import { C, Btn } from "kit.slint";
+export { C }
+export struct Page { icon: image, title: string, text: string, keys: string }
+export component App inherits Window {
+    title: "Welcome to Fable OS"; icon: @image-url("tour.svg");
+    width: 560px; height: 430px; background: C.page;
+    in property <[Page]> pages;
+    in-out property <bool> speaking;
+    property <int> at;
+    property <bool> last: at == pages.length - 1;
+    callback read(string); callback speak(bool); callback done();
+    function go(to: int) { if to >= 0 && to < root.pages.length { root.at = to; root.read(root.pages[to].title + ". " + root.pages[to].text + " " + root.pages[to].keys); } }
+    forward-focus: keys;
+    keys := FocusScope {
+        x: 0; y: 0; width: 100%; height: 100%;
+        key-pressed(e) => {
+            if e.text == Key.RightArrow { root.go(root.at + 1); return accept; }
+            if e.text == Key.LeftArrow { root.go(root.at - 1); return accept; }
+            if e.text == Key.Return { if root.last { root.done(); } else { root.go(root.at + 1); } return accept; }
+            if e.text == Key.Escape { root.done(); return accept; }
+            reject
+        }
+    }
+    Rectangle { height: 190px; y: 0; background: @linear-gradient(160deg, C.side-top 0%, C.side-low 100%);
+        for p[i] in root.pages: Image { source: p.icon; width: 104px; height: 104px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; opacity: i == root.at ? 1 : 0; animate opacity { duration: 220ms; } }
+    }
+    VerticalLayout { x: 0; y: 190px; width: root.width; height: root.height - 190px; padding: 24px; spacing: 10px;
+        Text { text: root.pages[root.at].title; color: C.text; font-size: 21px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: root.pages[root.at].text; color: C.dim; font-size: 14px; horizontal-alignment: center; wrap: word-wrap; vertical-stretch: 1; }
+        Text { text: root.pages[root.at].keys; color: C.text; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+        HorizontalLayout { spacing: 8px;
+            Btn { text: root.speaking ? "Stop reading aloud" : "Read aloud"; on: root.speaking; clicked => { root.speaking = !root.speaking; root.speak(root.speaking); if root.speaking { root.go(root.at); } } }
+            Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout { alignment: center; spacing: 6px; for p[i] in root.pages: VerticalLayout { alignment: center; Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: i == root.at ? #ffffff : #ffffff40; } } }
+            Rectangle { horizontal-stretch: 1; }
+            Btn { text: "Back"; enabled: root.at > 0; clicked => { root.go(root.at - 1); } }
+            Btn { text: root.last ? "Start" : "Next"; strong: true; clicked => { if root.last { root.done(); } else { root.go(root.at + 1); } } }
+        }
+    }
+}

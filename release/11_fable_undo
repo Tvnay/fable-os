@@ -1,0 +1,9 @@
+#!/bin/sh
+# Boot menu entries that fable-undo writes before each update.
+cat <<'EOF'
+if [ -s ${prefix}/fable-undo.cfg ]; then
+  submenu 'Go back to before an update' --class fable {
+    source ${prefix}/fable-undo.cfg
+  }
+fi
+EOF

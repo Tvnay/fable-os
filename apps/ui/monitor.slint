@@ -1,0 +1,70 @@
+import { LineEdit, ListView, Palette } from "std-widgets.slint";
+import { C, Label, Btn, Ask } from "kit.slint";
+export { C }
+export struct Proc { name: string, who: string, pid: string, cpu: string, mem: string }
+export struct Meter { name: string, value: string, sub: string, line: [float] }
+component Head inherits Rectangle {
+    in property <string> text; in property <bool> here; in property <TextHorizontalAlignment> side: right; callback clicked();
+    height: 26px; accessible-role: button; accessible-label: "Sort by " + text; accessible-checked: here; accessible-action-default => { root.clicked(); }
+    Label { width: 100%; height: 100%; text: root.text + (root.here ? "  ↓" : ""); font-size: 12px; font-weight: 600; color: root.here ? C.text : C.dim; horizontal-alignment: root.side; }
+    TouchArea { clicked => { root.clicked(); } }
+}
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Fable Monitor"; icon: @image-url("monitor.svg"); background: C.page; default-font-size: 13px;
+    preferred-width: 760px; preferred-height: 560px; min-width: 560px; min-height: 360px;
+    in property <[Meter]> meters;
+    in property <[Proc]> procs;
+    in property <int> picked: -1;
+    in property <int> sort;
+    in property <string> said;
+    in-out property <string> asking;
+    callback pick(int); callback order(int); callback search(string); callback end(bool); callback ask-end();
+    VerticalLayout {
+        padding: 14px; spacing: 10px;
+        HorizontalLayout {
+            height: 118px; spacing: 10px;
+            for m in root.meters: Rectangle {
+                horizontal-stretch: 1; preferred-width: 100px; border-radius: 12px; background: #ffffff10; clip: true;
+                accessible-role: text; accessible-label: m.name + ": " + m.value + ", " + m.sub;
+                property <length> step: self.width / 60;
+                for v[i] in m.line: Rectangle { x: (60 - m.line.length + i) * parent.step; y: parent.height - self.height; width: parent.step + 0.5px; height: 1px + 48px * v; background: C.accent.with-alpha(0.7); }
+                Label { x: 12px; y: 9px; width: parent.width - 24px; text: m.name; color: C.dim; font-size: 12px; }
+                Label { x: 12px; y: 25px; width: parent.width - 24px; text: m.value; font-size: 19px; font-weight: 700; }
+                Label { x: 12px; y: 50px; width: parent.width - 24px; text: m.sub; color: C.dim; font-size: 11.5px; }
+            }
+        }
+        HorizontalLayout { spacing: 8px; height: 30px;
+            LineEdit { placeholder-text: "Search"; accessible-label: "Search"; edited(t) => { root.search(t); } }
+            Btn { text: "End"; enabled: root.picked >= 0; clicked => { root.ask-end(); } }
+        }
+        Rectangle {
+            vertical-stretch: 1; border-radius: 12px; background: #ffffff0a; clip: true;
+            VerticalLayout {
+                HorizontalLayout { padding-left: 14px; padding-right: 20px; spacing: 10px; height: 26px;
+                    Head { horizontal-stretch: 1; text: "Name"; side: left; here: root.sort == 0; clicked => { root.order(0); } }
+                    Label { width: 90px; text: "User"; font-size: 12px; color: C.dim; }
+                    Head { width: 70px; text: "Processor"; here: root.sort == 1; clicked => { root.order(1); } }
+                    Head { width: 80px; text: "Memory"; here: root.sort == 2; clicked => { root.order(2); } }
+                }
+                f := FocusScope { vertical-stretch: 1;
+                    key-pressed(e) => { if e.text == Key.DownArrow { root.pick(root.picked + 1); return accept; } if e.text == Key.UpArrow { root.pick(root.picked - 1); return accept; } if e.text == Key.Delete && root.picked >= 0 { root.ask-end(); return accept; } reject }
+                    ListView { for p[i] in root.procs: Rectangle {
+                        height: 28px; background: i == root.picked ? C.accent : t.has-hover ? #ffffff14 : transparent;
+                        accessible-role: list-item; accessible-label: p.name + ", " + p.cpu + ", " + p.mem; accessible-item-selected: i == root.picked; accessible-action-default => { root.pick(i); }
+                        HorizontalLayout { padding-left: 14px; padding-right: 20px; spacing: 10px;
+                            Label { horizontal-stretch: 1; text: p.name; } Label { width: 90px; text: p.who; color: i == root.picked ? C.text : C.dim; }
+                            Label { width: 70px; text: p.cpu; horizontal-alignment: right; } Label { width: 80px; text: p.mem; horizontal-alignment: right; } }
+                        t := TouchArea { clicked => { f.focus(); root.pick(i); } }
+                    } }
+                }
+            }
+        }
+        if root.said != "": Text { text: root.said; color: #ffb0a8; wrap: word-wrap; }
+    }
+    if root.asking != "": Ask {
+        title: "End " + root.asking + "?"; text: "What is not saved in it is lost. “Force” also stops programs that do not answer any more.";
+        answers: ["Cancel", "Force", "End"];
+        answer(i) => { root.asking = ""; if i > 0 { root.end(i == 1); } f.focus(); }
+    }
+}

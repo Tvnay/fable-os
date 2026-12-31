@@ -1,0 +1,94 @@
+import { ListView, ScrollView, Palette } from "std-widgets.slint";
+import { C, Label, Btn, Ask } from "kit.slint";
+export { C }
+export struct Sheet { image: image, ready: bool, ratio: float }
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: name == "" ? "Fable View" : name; icon: @image-url("view.svg"); background: #141416; default-font-size: 13px;
+    preferred-width: 900px; preferred-height: 640px; min-width: 460px; min-height: 300px;
+    in property <string> name;
+    in property <string> place;       // "3 of 12"
+    in property <string> said;
+    in property <bool> pdf;
+    in property <image> picture;
+    in property <bool> loaded;
+    in property <[Sheet]> sheets;
+    in-out property <float> zoom: 1;  // 1 fits the window
+    in-out property <string> asking;
+    callback do(string);
+    callback want(int, length);
+    callback trash();
+    property <length> room-w: self.width;
+    property <length> room-h: self.height - 46px;
+    property <float> fit: loaded && picture.width > 0 ? min(1, min(room-w / 1px / picture.width, room-h / 1px / picture.height)) : 1;
+    property <bool> bars: true;
+    function closer(k: float) { zoom = max(pdf ? 0.4 : 1, min(pdf ? 3 : 12, zoom * k)); }
+    f := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.modifiers.control && (e.text == "q" || e.text == "w") { root.do("quit"); return accept; }
+            if e.modifiers.control && e.text == "c" { root.do("copy"); return accept; }
+            if e.text == "+" || e.text == "=" { root.closer(1.25); return accept; }
+            if e.text == "-" { root.closer(0.8); return accept; }
+            if e.text == "0" { root.zoom = 1; return accept; }
+            if e.text == Key.F11 || e.text == "f" { root.do("full"); return accept; }
+            if e.text == Key.Escape { root.do("escape"); return accept; }
+            if root.pdf {
+                if e.text == Key.DownArrow { pages.content-y = max(min(0px, pages.visible-height - pages.content-height), pages.content-y - 80px); return accept; }
+                if e.text == Key.UpArrow { pages.content-y = min(0px, pages.content-y + 80px); return accept; }
+                if e.text == Key.PageDown || e.text == " " { pages.content-y = max(min(0px, pages.visible-height - pages.content-height), pages.content-y - pages.visible-height * 0.9); return accept; }
+                if e.text == Key.PageUp { pages.content-y = min(0px, pages.content-y + pages.visible-height * 0.9); return accept; }
+                if e.text == Key.Home { pages.content-y = 0px; return accept; }
+                if e.text == Key.End { pages.content-y = min(0px, pages.visible-height - pages.content-height); return accept; }
+                return reject;
+            }
+            if e.text == Key.RightArrow || e.text == " " { root.do("next"); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.Backspace { root.do("previous"); return accept; }
+            if e.text == "r" { root.do("turn"); return accept; }
+            if e.text == Key.Delete && root.loaded { root.asking = root.name; return accept; }
+            reject
+        }
+        VerticalLayout {
+            x: 0; y: 0; width: root.width; height: root.height;
+            HorizontalLayout { height: 46px; padding: 8px; spacing: 6px;
+                Btn { text: "Open…"; clicked => { root.do("open"); f.focus(); } }
+                if !root.pdf: Btn { text: "Previous picture"; icon: "M15 5L8 12L15 19"; enabled: root.loaded; clicked => { root.do("previous"); f.focus(); } }
+                if !root.pdf: Btn { text: "Next picture"; icon: "M9 5L16 12L9 19"; enabled: root.loaded; clicked => { root.do("next"); f.focus(); } }
+                Label { horizontal-stretch: 1; min-width: 40px; text: root.place; color: C.dim; horizontal-alignment: center; }
+                Btn { text: "Smaller"; icon: "M5 12H19"; clicked => { root.closer(0.8); f.focus(); } }
+                Label { width: 44px; horizontal-alignment: center; text: root.loaded || root.pdf ? round((root.pdf ? root.zoom : root.zoom * root.fit) * 100) + "%" : ""; font-size: 12px; }
+                Btn { text: "Larger"; icon: "M5 12H19M12 5V19"; clicked => { root.closer(1.25); f.focus(); } }
+                if !root.pdf: Btn { text: "Turn"; icon: "M19 12A7 7 0 1 1 16.5 6.6M17 2.500V7H12.5"; enabled: root.loaded; clicked => { root.do("turn"); f.focus(); } }
+                if !root.pdf: Btn { text: "Wallpaper"; enabled: root.loaded; clicked => { root.do("wallpaper"); f.focus(); } }
+                if !root.pdf: Btn { text: "Move to the trash"; icon: "M4 7H20M9 7V4H15V7M6.5 7L7.500 20H16.5L17.5 7M10 11V16M14 11V16"; enabled: root.loaded; clicked => { root.asking = root.name; } }
+            }
+            Rectangle {
+                vertical-stretch: 1; clip: true;
+                if root.pdf: Rectangle { }
+                pages := ListView {
+                    visible: root.pdf; width: 100%; height: 100%;
+                    for s[i] in root.sheets: Rectangle {
+                        property <length> w: min(root.width - 40px, 900px) * root.zoom;
+                        property <int> now: i; property <bool> ready: s.ready;
+                        height: w * s.ratio + 14px;
+                        init => { root.want(i, self.w); } changed now => { root.want(i, self.w); } changed w => { root.want(i, self.w); }
+                        Rectangle { width: parent.w; height: parent.w * s.ratio; background: #ffffff; accessible-role: image; accessible-label: "Page " + (i + 1);
+                            if s.ready: Image { width: 100%; height: 100%; source: s.image; }
+                        }
+                    }
+                }
+                if !root.pdf && root.loaded: view := Flickable {
+                    property <length> w: root.picture.width * 1px * root.fit * root.zoom;
+                    property <length> h: root.picture.height * 1px * root.fit * root.zoom;
+                    content-width: max(self.width, self.w); content-height: max(self.height, self.h);
+                    interactive: true;
+                    Image { x: (parent.content-width - self.width) / 2; y: (parent.content-height - self.height) / 2; width: view.w; height: view.h; source: root.picture; image-rendering: root.zoom * root.fit > 3 ? pixelated : smooth; accessible-role: image; accessible-label: root.name; }
+                    TouchArea { double-clicked => { root.zoom = root.zoom == 1 ? max(2, 1 / root.fit) : 1; }
+                        scroll-event(e) => { if e.modifiers.control || root.zoom == 1 { root.closer(e.delta-y > 0 ? 1.15 : 0.87); return accept; } reject } }
+                }
+                if root.said != "": Text { width: parent.width - 60px; text: root.said; color: C.dim; font-size: 15px; horizontal-alignment: center; wrap: word-wrap; }
+            }
+        }
+    }
+    if root.asking != "": Ask { title: "Move “" + root.asking + "” to the trash?"; text: "You can take it back out in Fable Files."; answers: ["Cancel", "Move to Trash"]; answer(i) => { root.asking = ""; if i == 1 { root.trash(); } f.focus(); } }
+}
