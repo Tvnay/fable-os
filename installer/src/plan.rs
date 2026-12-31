@@ -82,10 +82,8 @@ const ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
 /// Disks Fable OS can go on: not the one it runs from, nothing that is in use.
 pub fn disks() -> Vec<Disk> {
-    let v: Value = serde_json::from_str(&output("lsblk", &["-Jbpo", "NAME,TYPE,SIZE,MODEL,RO,FSTYPE,LABEL,PARTTYPE,PARTTYPENAME,PTTYPE,MOUNTPOINTS,LOG-SEC"])).unwrap_or_default();
-    let mut all = read_disks(&v);
-    for d in &mut all { d.gap = gap(&output("sfdisk", &["--list-free", "--bytes", &d.path]), d.sector) }
-    all
+    let v: Value = serde_json::from_str(&output("lsblk", &["-Jbpo", "NAME,TYPE,SIZE,MODEL,RO,FSTYPE,LABEL,PARTTYPE,PARTTYPENAME,PTTYPE,MOUNTPOINTS,LOG-SEC,START"])).unwrap_or_default();
+    read_disks(&v)
 }
 fn read_disks(v: &Value) -> Vec<Disk> {
     fn used(v: &Value) -> bool { v["mountpoints"].as_array().into_iter().flatten().any(|m| m.is_string()) || v["children"].as_array().into_iter().flatten().any(used) }
@@ -93,14 +91,25 @@ fn read_disks(v: &Value) -> Vec<Disk> {
         let word = |v: &Value, k: &str| v[k].as_str().unwrap_or("").trim().to_owned();
         let parts: Vec<&Value> = d["children"].as_array().into_iter().flatten().collect();
         let holds = parts.iter().map(|p| { let size = bytes(p["size"].as_u64().unwrap_or(0)); let l = [word(p, "label"), word(p, "parttypename"), word(p, "fstype")].into_iter().find(|s| !s.is_empty()).unwrap_or("Partition".into()); format!("{l} ({size})") }).collect();
-        Disk { path: word(d, "name"), model: Some(word(d, "model")).filter(|m| !m.is_empty()).unwrap_or("Disk".into()), size: d["size"].as_u64().unwrap_or(0), holds, gap: (0, 0), sector: d["log-sec"].as_u64().unwrap_or(512), esp: parts.iter().find(|p| word(p, "parttype") == ESP).map(|p| word(p, "name")), gpt: word(d, "pttype") == "gpt" }
+        let (size, sector) = (d["size"].as_u64().unwrap_or(0), d["log-sec"].as_u64().unwrap_or(512));
+        // Linux counts the start in units of 512 bytes on every disk. Without it nothing counts as free.
+        let taken = parts.iter().map(|p| Some((p["start"].as_u64()? * 512, p["size"].as_u64()?))).collect::<Option<Vec<_>>>();
+        Disk { path: word(d, "name"), model: Some(word(d, "model")).filter(|m| !m.is_empty()).unwrap_or("Disk".into()), size, holds, gap: taken.map_or((0, 0), |t| gap(t, size, sector)), sector, esp: parts.iter().find(|p| word(p, "parttype") == ESP).map(|p| word(p, "name")), gpt: word(d, "pttype") == "gpt" }
     }).collect()
 }
-/// The largest free piece in sfdisk's list, moved to the next whole megabyte.
-fn gap(list: &str, sector: u64) -> (u64, u64) {
-    let mb = (1 << 20) / sector.max(1);
-    let rows = list.lines().skip_while(|l| !l.trim_start().starts_with("Start")).skip(1).filter_map(|l| { let mut n = l.split_whitespace().map(|n| n.parse::<u64>().ok()); Some((n.next()??, n.next()??)) });
-    rows.map(|(a, b)| { let from = a.div_ceil(mb) * mb; (from, (b + 1).saturating_sub(from) / mb * mb) }).max_by_key(|g| g.1).unwrap_or_default()
+/// The largest piece between the partitions (start and size in bytes), in whole megabytes, given in the disk's sectors.
+/// It is read from Linux, because looking at the disk itself needs an administrator. The first and last megabyte hold the table.
+fn gap(mut taken: Vec<(u64, u64)>, size: u64, sector: u64) -> (u64, u64) {
+    const MB: u64 = 1 << 20;
+    taken.push((size.saturating_sub(MB), MB));
+    taken.sort();
+    let (mut from, mut best) = (MB, (0, 0));
+    for (start, len) in taken {
+        let free = (start / MB * MB).saturating_sub(from);
+        if free > best.1 { best = (from, free) }
+        from = from.max((start + len).div_ceil(MB) * MB);
+    }
+    (best.0 / sector.max(1), best.1 / sector.max(1))
 }
 
 pub fn bytes(n: u64) -> String { let g = n as f64 / 1e9; if g >= 1000. { format!("{:.1} TB", g / 1000.) } else if g >= 1. { format!("{g:.0} GB") } else { format!("{:.0} MB", n as f64 / 1e6) } }
@@ -118,17 +127,22 @@ mod tests {
     }
     #[test] fn leaves_disks_in_use_alone() {
         let v = json!({"blockdevices": [
-            {"name": "/dev/sda", "type": "disk", "ro": false, "size": 500u64 << 30, "model": "Big ", "pttype": "gpt", "log-sec": 512, "mountpoints": [null], "children": [{"name": "/dev/sda1", "size": 1 << 29, "parttype": ESP, "label": null, "parttypename": "EFI System", "mountpoints": [null]}]},
+            {"name": "/dev/sda", "type": "disk", "ro": false, "size": 500u64 << 30, "model": "Big ", "pttype": "gpt", "log-sec": 512, "mountpoints": [null], "children": [{"name": "/dev/sda1", "start": 2048, "size": 1 << 29, "parttype": ESP, "label": null, "parttypename": "EFI System", "mountpoints": [null]}]},
             {"name": "/dev/sdb", "type": "disk", "ro": false, "size": 1, "mountpoints": [null], "children": [{"name": "/dev/sdb1", "mountpoints": ["/run/archiso/bootmnt"]}]},
             {"name": "/dev/sr0", "type": "rom", "ro": false, "mountpoints": []}, {"name": "/dev/sdc", "type": "disk", "ro": true, "mountpoints": []}]});
         let d = read_disks(&v);
         assert_eq!(d.len(), 1);
+        assert_eq!(d[0].gap, (2048 + (1 << 20), (500 << 21) - (1 << 20) - 4096));
         assert_eq!((d[0].path.as_str(), d[0].model.as_str(), d[0].esp.as_deref(), &d[0].holds[..]), ("/dev/sda", "Big", Some("/dev/sda1"), &["EFI System (537 MB)".to_string()][..]));
     }
     #[test] fn finds_the_largest_gap() {
-        let t = "Unpartitioned space /dev/sda: 9 GiB\nUnits: sectors of 1 * 512 = 512 bytes\n\n   Start      End  Sectors  Size\n    2048     4095     2048    1\n 1000000 41943006 40943007   99\n";
-        assert_eq!(gap(t, 512), (1001472, 40939520));
-        assert_eq!(gap("", 512), (0, 0));
+        let (mb, gb) = (1u64 << 20, 1u64 << 30);
+        // Out of order, one of them not on a whole megabyte, and the larger gap in the middle.
+        let parts = vec![(30 * gb, 5 * gb), (mb, 300 * mb + 512)];
+        assert_eq!(gap(parts.clone(), 40 * gb, 512), (302 * 2048, (30 * gb - 302 * mb) / 512));
+        assert_eq!(gap(parts, 40 * gb, 4096), (302 * 256, (30 * gb - 302 * mb) / 4096));
+        assert_eq!(gap(vec![(mb, 10 * gb - 2 * mb)], 10 * gb, 512), (0, 0), "full");
+        assert_eq!(gap(vec![], 10 * gb, 512), (2048, (10 * gb - 2 * mb) / 512));
     }
     #[test] fn knows_the_world() {
         assert!(zones().contains(&("IN".into(), "Asia/Kolkata".into())));

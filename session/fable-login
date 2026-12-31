@@ -4,4 +4,4 @@ share=/usr/share/fable-os/session
 export HOME=/var/lib/fable-login XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Fable
 export XDG_DATA_DIRS="$share:/usr/local/share:/usr/share"
 unset XDG_CONFIG_HOME XDG_CACHE_HOME XDG_STATE_HOME XDG_DATA_HOME
-cd && exec /usr/lib/fable-os/fable-win /usr/bin/fable-lock login
+cd && exec systemd-cat -t fable-login /usr/lib/fable-os/fable-win /usr/bin/fable-lock login

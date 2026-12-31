@@ -133,6 +133,8 @@ find "$root" | wc -l > "$root/usr/share/fable-live/files"
 
 say "Packing"
 label=FABLE_$(date +%Y%m)
+# The stick is found by this, not by its name: the part for Macs has the same name and cannot be started from.
+uuid=$(date -u +%Y-%m-%d-%H-%M-%S-00)
 cat > "$iso/boot/grub/grub.cfg" <<EOF
 insmod all_video
 insmod gfxterm
@@ -145,7 +147,7 @@ set gfxpayload=keep
 terminal_output gfxterm
 set theme=/boot/grub/themes/fable/theme.txt
 set timeout=6
-set words="archisobasedir=fable archisolabel=$label"
+set words="archisobasedir=fable archisodevice=UUID=$uuid"
 menuentry 'Start Fable OS' --class fable {
     linux /boot/vmlinuz \$words quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0
     initrd /boot/initrd.img
@@ -160,5 +162,6 @@ enter "$tools"
 mount --bind "$work" "$tools/work"
 mount --bind "$(dirname "$out")" "$tools/out"
 at "$tools" mksquashfs /work/root /work/iso/fable/x86_64/airootfs.sfs -noappend -comp zstd -Xcompression-level "${FABLE_SQUASH_LEVEL:-15}" -b 1M -no-progress -quiet
-at "$tools" grub-mkrescue -o "/out/$(basename "$out")" /work/iso -- -volid "$label"
+at "$tools" grub-mkrescue -o "/out/$(basename "$out")" /work/iso -- -volid "$label" -volume_date uuid "$(echo "$uuid" | tr -d -)"
+[ "$(blkid -p -s UUID -o value "$out")" = "$uuid" ] || { echo "The image did not get its number $uuid" >&2; exit 1; }
 ls -lh "$out"

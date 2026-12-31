@@ -10,7 +10,8 @@ if [ "$1" != inside ]; then
     # KDE apps keep their icons, colours and "Open with" lists. Without KDE's part, Qt apps still get Fable's file dialogs.
     export XDG_MENU_PREFIX=plasma- QT_QPA_PLATFORMTHEME=kde
     [ -e /usr/lib/qt6/plugins/platformthemes/KDEPlasmaPlatformTheme6.so ] || QT_QPA_PLATFORMTHEME=xdgdesktopportal
-    /usr/lib/fable-os/fable-win "$0" inside
+    # Its messages go to the journal, not onto the screen while it starts.
+    systemd-cat -t fable /usr/lib/fable-os/fable-win "$0" inside
     status=$?
     # The next login may be another desktop.
     systemctl --user unset-environment WAYLAND_DISPLAY DISPLAY $vars
