@@ -36,6 +36,14 @@ After login `fable-welcome` writes “fable” in clear glass over your wallpape
 - The password stays in memory that is never swapped to disk and cannot be read by the user's other programs, and is wiped after the check.
 - Your picture comes from `~/.face` or from the system's account settings.
 
+## Password prompt
+
+When a program wants to change the system, `fable-polkit` asks for the password. It waits with about 3 MB of memory; the window is a process of its own that ends with the answer. polkit's own helper does the checking, and it stops after three wrong passwords.
+
+## File dialogs
+
+When an app wants to open or save a file, `fable-portal` lets [Fable Files](../files/) ask for it. This works for every app that uses the desktop portal, such as Brave and Flatpak apps.
+
 ## Login page
 
 `fable-lock login` is the same page as a login screen, for [greetd](https://sr.ht/~kennylevinsen/greetd/). The package `fable-login` sets it up but switches nothing on. It is tested against a stand-in for greetd only, so try it first on a computer where you can also log in another way:

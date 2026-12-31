@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Trident
+GenericName=Terminal
+Comment=Type commands
+Exec=trident
+Icon=trident
+Categories=System;TerminalEmulator;
+Keywords=terminal;console;shell;command;prompt;konsole;
+StartupNotify=true
+StartupWMClass=trident

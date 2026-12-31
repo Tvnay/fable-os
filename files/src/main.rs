@@ -18,8 +18,12 @@ impl Files {
     fn chosen(&self) -> Vec<PathBuf> { self.items.iter().zip(&self.picked).filter(|(i, p)| **p && !i.up).map(|(i, _)| i.path.clone()).collect() }
     fn only(&mut self, i: usize) { self.picked.fill(false); if let Some(p) = self.picked.get_mut(i) { *p = true } self.at = i; self.anchor = i }
 }
-enum Ask { Folder, Rename(PathBuf), Put { items: Vec<PathBuf>, dir: PathBuf, moving: bool }, Delete(Vec<PathBuf>), Empty, Info }
+enum Ask { Folder, Rename(PathBuf), Put { items: Vec<PathBuf>, dir: PathBuf, moving: bool }, Delete(Vec<PathBuf>), Empty, Info, Over(PathBuf) }
+/// Another program asks for files: the window only chooses them.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick { Open, Many, Folder, Save }
 struct State {
+    pick: Option<Pick>, suit: Vec<String>, picks: Vec<PathBuf>,
     pane: Files, hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>,
     held: (Vec<PathBuf>, bool), undo: Vec<(PathBuf, PathBuf)>, ask: Option<Ask>, typed: (String, Option<Instant>), names: HashMap<String, String>, icons: HashMap<String, Image>,
 }
@@ -106,11 +110,13 @@ impl Ctx {
     fn load(&self, find: Option<&Path>) {
         let mut s = self.s.borrow_mut();
         let hidden = s.hidden;
+        let (suit, names) = (s.suit.clone(), if s.suit.is_empty() { HashMap::new() } else { s.names.clone() });
+        let only_dirs = s.pick == Some(Pick::Folder);
         let f = &mut s.pane;
         while !f.dir().is_dir() && f.tabs[f.tab].dir.pop() {}
         f.seen = f.dir().metadata().and_then(|m| m.modified()).ok();
-        let (items, empty) = match ops::list(f.dir(), hidden, &f.filter, f.sort, f.down) {
-            Ok(v) if v.iter().all(|i| i.up) => (v, if f.filter.is_empty() { "This folder is empty" } else { "Nothing here has that in its name" }.to_string()),
+        let (items, empty) = match ops::list(f.dir(), hidden, &f.filter, f.sort, f.down).map(|mut v| { v.retain(|i| i.dir || !only_dirs && ops::fits(&i.name, &suit, &names)); v }) {
+            Ok(v) if v.iter().all(|i| i.up) => (v, if f.filter.is_empty() { if only_dirs { "No folders in here" } else if suit.is_empty() { "This folder is empty" } else { "Nothing here to choose" } } else { "Nothing here has that in its name" }.to_string()),
             Ok(v) => (v, String::new()),
             Err(e) => (f.dir().parent().map(|d| Item { path: d.into(), name: "..".into(), dir: true, up: true, ..Default::default() }).into_iter().collect(), format!("This folder cannot be read: {e}")),
         };
@@ -226,8 +232,28 @@ impl Ctx {
     fn up(&self) { let d = self.s.borrow().pane.dir().to_path_buf(); if let Some(u) = d.parent() { self.go(u.into(), Some(&d)) } }
     fn open(&self, i: usize) {
         let Some(item) = self.s.borrow().pane.items.get(i).cloned() else { return };
-        if item.up { self.up() } else if item.dir { self.go(item.path, None) } else { self.launch(&[item.path]) }
+        if item.up { self.up() } else if item.dir { self.go(item.path, None) } else if self.s.borrow().pick.is_some() { self.choose(&item.name) } else { self.launch(&[item.path]) }
     }
+    /// The button at the bottom of a window that chooses files for another program. `name` is for saving.
+    fn choose(&self, name: &str) {
+        let Some(pick) = self.s.borrow().pick else { return };
+        let (dir, items) = (self.dir(), self.chosen());
+        match pick {
+            Pick::Save => {
+                if name.trim().is_empty() || name == "." || name == ".." || name.contains('/') { return self.say("A name cannot be empty or contain /", true) }
+                let to = dir.join(name);
+                if to.is_dir() { return self.go(to, None) }
+                if to.symlink_metadata().is_ok() { return self.ask(Ask::Over(to), &format!("{name} already exists"), "Replace it with the new one?", None, &["Replace"]) }
+                self.finish(vec![to])
+            }
+            Pick::Folder => match &items[..] { [] => self.finish(vec![dir]), [one] => self.finish(vec![one.clone()]), _ => self.say("Choose one folder", true) },
+            _ if items.is_empty() => self.say("Choose a file first", true),
+            _ if items.len() == 1 && items[0].is_dir() => self.go(items[0].clone(), None),
+            _ if items.iter().any(|i| i.is_dir()) => self.say("Folders cannot be chosen here", true),
+            _ => self.finish(items),
+        }
+    }
+    fn finish(&self, picks: Vec<PathBuf>) { self.s.borrow_mut().picks = picks; let _ = slint::quit_event_loop(); }
     fn launch(&self, files: &[PathBuf]) { self.say(&format!("Opening {}…", what(files)), false); start(Command::new("gio").arg("open").args(files)) }
 
     /// Runs slow work beside the window, one piece at a time. The work returns what to say at the end.
@@ -316,6 +342,7 @@ impl Ctx {
                 Ok("The trash is empty".into())
             }, |_| ()),
             Ask::Info => {}
+            Ask::Over(to) => self.finish(vec![to]),
         }
     }
     fn info(&self) {
@@ -364,17 +391,19 @@ impl Ctx {
         let to = match text.strip_prefix('~') { Some(r) if r.is_empty() || r.starts_with('/') => ops::home().join(r.trim_start_matches('/')), _ => dir.join(text) };
         if let Ok(to) = to.canonicalize() && to.is_dir() { return self.go(to, None) }
         let shell = std::env::var("SHELL").unwrap_or("/bin/sh".into());
-        start(Command::new("konsole").arg("--workdir").arg(dir).args(["--hold", "-e", &shell, "-c", text]));
+        start(Command::new("trident").arg("--workdir").arg(dir).args(["--hold", "-e", &shell, "-c", text]));
     }
 
     fn act(&self, what_to_do: &str) {
         let items = self.chosen();
+        if self.s.borrow().pick.is_some() && !["back", "forward", "reload", "hidden", "mkdir", "info", "open", "close"].contains(&what_to_do) { return }
         match what_to_do {
             "back" => self.step(true),
             "forward" => self.step(false),
             "reload" => { self.places(); self.load(None) }
             "hidden" => { let h = !self.ui.get_hidden(); self.ui.set_hidden(h); self.s.borrow_mut().hidden = h; self.load(None) }
-            "terminal" => start(Command::new("konsole").arg("--workdir").arg(self.dir())),
+            "terminal" => start(Command::new("trident").arg("--workdir").arg(self.dir())),
+            "open" if self.s.borrow().pick.is_some() => self.choose(&self.ui.get_pick_name()),
             "open" => { let s = self.s.borrow(); let f = &s.pane; let one = f.picked.iter().position(|x| *x); drop(s); if items.len() == 1 { self.open(one.unwrap()) } else if !items.is_empty() { self.launch(&items) } }
             "edit" => {
                 let files: Vec<_> = items.into_iter().filter(|f| f.is_file()).collect();
@@ -406,6 +435,8 @@ impl Ctx {
         self.arrive(None);
     }
     fn press(&self, i: i32, ctrl: bool, shift: bool) {
+        let many = matches!(self.s.borrow().pick, None | Some(Pick::Many));
+        let (ctrl, shift) = (ctrl && many, shift && many);
         {
             let mut s = self.s.borrow_mut();
             let f = &mut s.pane;
@@ -419,6 +450,7 @@ impl Ctx {
         }
         self.paint();
         let one = self.chosen();
+        if self.s.borrow().pick.is_some() { if let [f] = &one[..] && f.is_file() { self.ui.set_pick_name(name(f).into()) } return }
         let apps = if let [one] = &one[..] && one.is_file() { apps_for(&kind_of(one)) } else { vec![] };
         self.ui.set_apps(strings(apps.iter().map(|a| std::fs::read_to_string(a).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Name=")).map(String::from)).unwrap_or(name(a)))));
         self.s.borrow_mut().apps = apps;
@@ -444,6 +476,7 @@ impl Ctx {
                 "w" => { let (n, t) = { let s = self.s.borrow(); (s.pane.tabs.len(), s.pane.tab) }; if n > 1 { self.close_tab(t) } else { self.act("close") } return true }
                 "f" => { self.ui.invoke_focus_filter(); return true }
                 "l" => { self.ui.invoke_focus_command(); return true }
+                "a" if self.s.borrow().pick.is_some_and(|p| p != Pick::Many) => return true,
                 "a" => { { let mut s = self.s.borrow_mut(); let f = &mut s.pane; f.picked = f.items.iter().map(|i| !i.up).collect(); } self.paint(); return true }
                 _ => return false,
             };
@@ -458,6 +491,7 @@ impl Ctx {
         else if is(Key::Backspace) { self.up() }
         else if is(Key::F2) { self.act("rename") } else if is(Key::F3) { self.act("open") } else if is(Key::F4) { self.act("edit") } else if is(Key::F5) { self.act("reload") } else if is(Key::F7) { self.act("mkdir") }
         else if is(Key::F8) || is(Key::Delete) { self.act(if shift || self.ui.get_trash() { "delete" } else { "trash" }) }
+        else if is(Key::Escape) && self.s.borrow().pick.is_some() { self.act("close") }
         else if is(Key::Escape) { self.press(-1, false, false); self.say("", false) }
         else if text == " " && self.s.borrow().typed.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) { let at = self.s.borrow().pane.at; self.press(at as i32, true, false) }
         else if text.chars().all(|c| !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c)) && !text.is_empty() {
@@ -515,8 +549,19 @@ fn drive(what: &str, node: &str) -> Res<String> {
 fn svg(s: &str) -> Image { Image::load_from_svg_data(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>{s}</svg>").as_bytes()).unwrap_or_default() }
 fn drive_icon() -> Image { svg("<rect x='2' y='5' width='20' height='14' rx='3' fill='#d5d7de'/><rect x='2' y='13' width='20' height='6' rx='3' fill='#9a9da8'/><circle cx='18' cy='16' r='1.300' fill='#32d74b'/>") }
 
+/// `fable-files --pick open|many|folder|save [--title …] [--button …] [--name …] [--suit "*.png image/jpeg"] [folder]` prints what was
+/// chosen, each path followed by a zero byte. Without a choice it prints nothing and ends with 1.
 fn main() -> Result<(), slint::PlatformError> {
-    let mut args = std::env::args_os().skip(1).map(|a| { let s = a.to_string_lossy(); let p = s.strip_prefix("file://").map_or(PathBuf::from(&a), |u| ops::decode(&u[u.find('/').unwrap_or(0)..])); p.canonicalize().unwrap_or(p) });
+    let (mut said, mut rest) = (HashMap::new(), vec![]);
+    let mut words = std::env::args_os().skip(1);
+    while let Some(w) = words.next() {
+        match w.to_str().and_then(|w| w.strip_prefix("--")).filter(|k| ["pick", "title", "button", "name", "suit"].contains(k)) {
+            Some(k) => { said.insert(k.to_string(), words.next().unwrap_or_default().to_string_lossy().into_owned()); }
+            None => rest.push(w),
+        }
+    }
+    let pick = said.get("pick").map(|m| match m.as_str() { "many" => Pick::Many, "folder" => Pick::Folder, "save" => Pick::Save, _ => Pick::Open });
+    let mut args = rest.into_iter().map(|a| { let s = a.to_string_lossy(); let p = s.strip_prefix("file://").map_or(PathBuf::from(&a), |u| ops::decode(&u[u.find('/').unwrap_or(0)..])); p.canonicalize().unwrap_or(p) });
     let first = args.next().unwrap_or_else(ops::home);
     // "Show in folder" hands over a file: open its folder with the file selected.
     let (dir, find) = if first.is_dir() { (first, None) } else { (first.parent().filter(|d| d.is_dir()).map_or_else(ops::home, Path::to_path_buf), Some(first)) };
@@ -530,10 +575,18 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut d = DataTransfer::default();
     d.set_user_data(Rc::new(()));
     ui.set_data(d);
-    let s = State { pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
+    let suit = said.get("suit").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default();
+    let s = State { pick, suit, picks: vec![], pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
     let ctx = Rc::new(Ctx { ui, s: RefCell::new(s), stop: Default::default() });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
+    if let Some(pick) = pick {
+        let word = |k: &str, or: &str| SharedString::from(said.get(k).filter(|s| !s.is_empty()).map_or(or, |s| s));
+        ui.set_pick(word("button", match pick { Pick::Save => "Save", Pick::Folder => "Choose", _ => "Open" }));
+        ui.set_pick_title(word("title", match pick { Pick::Save => "Save", Pick::Folder => "Choose a folder", Pick::Many => "Choose files", _ => "Choose a file" }));
+        ui.set_pick_save(pick == Pick::Save);
+        ui.set_pick_name(word("name", ""));
+    }
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body } else { Default::default() }) }} }
     on!(on_act, |c, a| c.act(&a));
     on!(on_key, |c, t, ctrl, shift| c.key(&t, ctrl, shift));
@@ -548,6 +601,7 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_place, |c, i| c.place(i as usize));
     on!(on_eject, |c, i| c.eject(i as usize));
     on!(on_filter, |c, t| { c.s.borrow_mut().pane.filter = t.into(); c.load(None) });
+    on!(on_choose, |c, n| c.choose(&n));
     on!(on_run, |c, t| c.run(&t));
     on!(on_open_with, |c, i| { let a = c.s.borrow().apps.get(i as usize).cloned(); if let Some(a) = a { start(Command::new("gio").arg("launch").arg(a).args(c.chosen())) } });
     on!(on_label, |c, l| { let r: Res = c.chosen().iter().try_for_each(|p| ops::set_label(p, l as usize)); c.load(None); if let Err(e) = r { c.say(&e, true) } });
@@ -564,5 +618,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.invoke_focus_list();
     ui.run()?;
     CTX.set(None);
+    if pick.is_some() {
+        use std::os::unix::ffi::OsStrExt;
+        let picks = std::mem::take(&mut ctx.s.borrow_mut().picks);
+        let mut out = std::io::stdout().lock();
+        for p in &picks { let _ = out.write_all(p.as_os_str().as_bytes()).and_then(|_| out.write_all(&[0])); }
+        let _ = out.flush();
+        std::process::exit(picks.is_empty() as i32)
+    }
     Ok(())
 }

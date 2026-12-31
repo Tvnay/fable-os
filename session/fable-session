@@ -19,7 +19,7 @@ fi
 dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY $vars
 # Says a word when it covers the screen, so the desktop builds up behind it. Without the welcome it ends at once.
 fable-welcome | head -n 1
-/usr/lib/polkit-kde-authentication-agent-1 &
+/usr/lib/fable-os/fable-polkit &
 # Sticky notes come back; without any, nothing starts.
 set -- "${XDG_DATA_HOME:-$HOME/.local/share}"/fable-os/stickies/*.txt
 if [ -e "$1" ]; then fable-notes --stickies & fi

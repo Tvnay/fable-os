@@ -29,5 +29,6 @@ icons = {
         trident(22, 32, 27, 'url(#t)') + '<path d="M36 42H49" stroke="#ffe08a" stroke-width="4" stroke-linecap="round"/>',
         '<linearGradient id="t" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="82" y2="518"><stop stop-color="#fff6cf"/><stop offset=".5" stop-color="#f3c64f"/><stop offset="1" stop-color="#c98a1c"/></linearGradient>'),
 }
+icons['terminal/trident.svg'] = icons['desktop/icons/FableOS/apps/org.kde.konsole.svg']
 for name, text in icons.items():
     (root / name).write_text(text)

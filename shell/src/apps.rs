@@ -122,16 +122,22 @@ impl Apps {
         let installed = |ids: &[&str]| ids.iter().filter(|i| a.get(i).is_some()).map(|i| i.to_string()).collect::<Vec<_>>();
         let dock = list("dock").unwrap_or_else(|| {
             let old = fs::read_to_string(config().join("plasma-org.kde.plasma.desktop-appletsrc")).map(|t| plasma_dock(&t)).unwrap_or_default();
-            if old.is_empty() { installed(&["fable-files", "brave-browser", "org.kde.konsole", "fable-notes", "fable-store", "fable-settings"]) } else { old }
+            if old.is_empty() { installed(&["fable-files", "brave-browser", "trident", "fable-notes", "fable-store", "fable-settings"]) } else { old }
         });
         let start = list("start").unwrap_or_else(|| {
             let mut s = installed(&[
-                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-notes", "fable-stickies", "fable-store", "fable-settings", "org.kde.konsole", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
+                "brave-browser", "com.anthropic.Claude", "fable-files", "fable-notes", "fable-stickies", "fable-store", "fable-settings", "trident", "org.kde.kate", "libreoffice-startcenter", "thunderbird",
                 "org.mozilla.Thunderbird", "discord", "org.kde.gwenview", "org.kde.haruna", "vlc", "org.kde.kcalc", "org.kde.okular",
             ]);
             s.truncate(14);
             s
         });
+        // Trident took over from Konsole. Pinning Konsole again still works.
+        let ours = |mut l: Vec<String>| {
+            if installed(&["trident"]).len() == 1 && !l.iter().any(|i| i == "trident") { l.iter_mut().filter(|i| *i == "org.kde.konsole").for_each(|i| *i = "trident".into()) }
+            l
+        };
+        let (dock, start) = (ours(dock), ours(start));
         (a.dock, a.start) = (dock, start);
         a
     }
@@ -189,7 +195,7 @@ impl Apps {
     pub fn launch(&mut self, id: &str) {
         let Some(app) = self.get(id) else { return };
         let cmd = command(&app.exec);
-        run(&if app.terminal { format!("konsole -e {cmd}") } else { format!("exec {cmd}") });
+        run(&if app.terminal { format!("trident -e {cmd}") } else { format!("exec {cmd}") });
         self.recent.retain(|r| r != id);
         self.recent.insert(0, id.into());
         self.recent.truncate(12);
@@ -215,7 +221,7 @@ impl Apps {
 
 fn find_icon(name: &str) -> Option<(PathBuf, Look)> {
     // Drawn as a tile already, or an icon the user wants untouched.
-    const OWN: [&str; 8] = ["brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "fable-notes", "fable-stickies", "echo-music"];
+    const OWN: [&str; 9] = ["trident", "brave-browser", "brave-desktop", "fable-store", "fable-files", "fable-settings", "fable-notes", "fable-stickies", "echo-music"];
     let look = if OWN.contains(&name) { Look::Plain } else { Look::Tile };
     if name.starts_with('/') {
         return Path::new(name).exists().then(|| (name.into(), look));

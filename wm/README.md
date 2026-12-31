@@ -26,7 +26,7 @@ Needs Rust, clang, and the development files for libseat, libinput, libdisplay-i
 
 ```sh
 ./build.sh
-XDG_DATA_DIRS=$PWD/defaults:/usr/local/share:/usr/share COSMIC_BACKEND=winit ~/.cache/fable-wm/target/release/fable-win konsole
+XDG_DATA_DIRS=$PWD/defaults:/usr/local/share:/usr/share COSMIC_BACKEND=winit ~/.cache/fable-wm/target/release/fable-win trident
 ```
 
 This opens it in a window on your current desktop.

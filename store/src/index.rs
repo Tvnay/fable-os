@@ -219,6 +219,27 @@ fn icon(dirs: &[PathBuf], name: &str) -> String {
 fn source(f: [&str; 9]) -> String { f.map(clean).join("\x1f") }
 /// Repository packages without a catalogue entry that are the same app as a Flathub one.
 const SAME: &[(&str, &str)] = &[("com.brave.browser", "brave-bin")];
+/// Apps on the Trending page. The AUR has no catalogue text, so it is kept here: package, name, what it does, categories.
+pub const TRENDING: &[(&str, &str, &str, &str)] = &[
+    ("wordcraft", "WordCraft", "Write documents, opens Word files", ";Office;"),
+    ("gridcraft", "GridCraft", "Spreadsheets, opens Excel files", ";Office;"),
+    ("deckcraft", "DeckCraft", "Presentations, opens PowerPoint files", ";Office;"),
+    ("pdfcraft", "PdfCraft", "Read, organise, combine and sign PDFs", ";Office;"),
+    ("photocraft", "PhotoCraft", "Edit photos and images with layers", ";Graphics;"),
+    ("lightcraft", "LightCraft", "Photo library and raw developer", ";Graphics;"),
+    ("vectorcraft", "VectorCraft", "Draw vector illustrations", ";Graphics;"),
+    ("filmcraft", "FilmCraft", "Edit videos", ";AudioVideo;"),
+    ("soundcraft", "SoundCraft", "Record, edit and mix audio", ";AudioVideo;"),
+    ("effectcraft", "EffectCraft", "Motion graphics and visual effects", ";AudioVideo;Graphics;"),
+    ("anicraft", "AniCraft", "2D vector animation", ";AudioVideo;Graphics;"),
+    ("designcraft", "DesignCraft", "Page layout and publishing", ";Graphics;Office;"),
+    ("figcraft", "FigCraft", "Design and prototype app screens", ";Graphics;Development;"),
+    ("cadcraft", "CADCraft", "Computer-aided design and drafting", ";Graphics;"),
+    ("texturecraft", "TextureCraft", "Paint textures on 3D models", ";Graphics;"),
+    ("materialcraft", "MaterialCraft", "Build 3D materials from nodes", ";Graphics;"),
+    ("stencilcraft", "StencilCraft", "Prepare designs for laser and vinyl cutters", ";Graphics;"),
+    ("craft-anything", "Craft Anything", "Study how software works and build your own", ";Development;"),
+];
 /// The repository package an AUR name belongs to: only `-bin` and `-git` builds of it. Anything else stays a separate result.
 fn parent(name: &str) -> &str { name.strip_suffix("-bin").or_else(|| name.strip_suffix("-git")).unwrap_or(name) }
 
@@ -276,6 +297,12 @@ pub fn build() -> Res<()> {
             list.push(Entry { names: vec![c.name.to_lowercase().replace(' ', "-"), last], icon: icon(&dirs, &c.icon), title: c.name, summary: c.summary, cats: format!(";{};", c.cats.join(";")), srcs: vec![src] });
         })?;
     }
+    for &(pkg, title, summary, cats) in TRENDING {
+        let i = *by_pkg.entry(pkg.into()).or_insert(list.len());
+        if i == list.len() { list.push(Entry { names: vec![pkg.into()], ..Default::default() }) }
+        let e = &mut list[i];
+        (e.title, e.summary, e.cats) = (title.into(), summary.into(), cats.into());
+    }
     let aur = cache().join("aur.json.gz");
     if aur.exists() {
         let all: Vec<AurPkg> = serde_json::from_reader(BufReader::new(flate2::read::GzDecoder::new(BufReader::new(File::open(aur)?))))?;
@@ -288,6 +315,10 @@ pub fn build() -> Res<()> {
             }
         }
     }
+
+    // Ready-made builds before ones that compile for a long time on this computer.
+    for (pkg, ..) in TRENDING { list[by_pkg[*pkg]].srcs.sort_by_key(|s| s.starts_with('a') && !s.contains("-bin\x1f")) }
+    list.retain(|e| !e.srcs.is_empty()); // no AUR list downloaded yet
 
     let part = cache().join("index.part");
     let mut out = BufWriter::new(File::create(&part)?);

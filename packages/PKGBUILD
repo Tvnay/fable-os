@@ -1,7 +1,7 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-login fable-boot fable-os)
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os)
 pkgver=0.5.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
@@ -23,6 +23,7 @@ build() {
     (cd "$_src/files" && cargo build --release --locked)
     (cd "$_src/settings" && cargo build --release --locked)
     (cd "$_src/notes" && cargo build --release --locked)
+    (cd "$_src/terminal" && cargo build --release --locked)
     (cd "$_src/shell" && cargo build --release --locked)
     (unset CARGO_TARGET_DIR; "$_src/wm/build.sh" "${FABLE_WM_DIR:-$srcdir/wm}")
 }
@@ -33,6 +34,7 @@ check() {
     (cd "$_src/files" && cargo test --release --locked)
     (cd "$_src/settings" && cargo test --release --locked)
     (cd "$_src/notes" && cargo test --release --locked)
+    (cd "$_src/terminal" && cargo test --release --locked)
     (cd "$_src/shell" && cargo test --release --locked)
 }
 
@@ -54,14 +56,14 @@ package_fable-art() {
 package_fable-session() {
     pkgdesc='Fable OS as its own login: window manager, bar, dock, Dynamic Island, Start menu, control centre, welcome and lock screen in Rust'
     license=(GPL-3.0-only)
-    depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-notes=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
+    depends=("fable-art=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-notes=$pkgver" "fable-terminal=$pkgver" seatd libinput libdisplay-info mesa libxkbcommon pixman systemd-libs xorg-xwayland fontconfig adwaita-fonts
         networkmanager bluez-utils wireplumber libpulse pipewire-audio sound-theme-freedesktop power-profiles-daemon curl xdg-utils xdg-user-dirs
-        polkit polkit-kde-agent pam swayidle grim xdg-desktop-portal-gtk plasma-integration kdialog konsole fastfetch)
+        polkit pam swayidle grim xdg-desktop-portal-gtk plasma-integration fastfetch)
     optdepends=('xdg-desktop-portal-cosmic: share the screen in calls' 'plasma-systemmonitor: task manager')
     backup=(etc/pam.d/fable-lock)
     local f=$pkgdir/usr/lib/fable-os d=$pkgdir/usr/share/fable-os/session t=${CARGO_TARGET_DIR:-$srcdir/target}/release
     install -Dm755 "${FABLE_WM_DIR:-$srcdir/wm}/target/release/fable-win" "$f/fable-win"
-    install -m755 "$t/fable-power" "$f/"
+    install -m755 "$t/fable-power" "$t/fable-polkit" "$t/fable-portal" "$f/"
     install -Dm755 -t "$pkgdir/usr/bin" "$t/fable-shell" "$t/fable-lock" "$t/fable-welcome" "$_src/session/fable-session"
     install -Dm644 "$_src/session/fable-lock.pam" "$pkgdir/etc/pam.d/fable-lock"
     mkdir -p "$d/xdg"
@@ -70,6 +72,8 @@ package_fable-session() {
     printf '[Default Applications]\ninode/directory=fable-files.desktop\n' > "$d/xdg/mimeapps.list"
     install -Dm644 "$_src/session/fable.desktop" "$pkgdir/usr/share/wayland-sessions/fable.desktop"
     install -Dm644 "$_src/session/fable-portals.conf" "$pkgdir/usr/share/xdg-desktop-portal/fable-portals.conf"
+    install -Dm644 "$_src/session/fable.portal" "$pkgdir/usr/share/xdg-desktop-portal/portals/fable.portal"
+    install -Dm644 -t "$pkgdir/usr/share/dbus-1/services" "$_src/session/org.freedesktop.impl.portal.desktop.fable.service"
     install -Dm644 "$startdir/org.fableos.power.policy" "$pkgdir/usr/share/polkit-1/actions/org.fableos.power.policy"
 }
 
@@ -117,7 +121,7 @@ package_fable-store() {
 package_fable-files() {
     pkgdesc='File manager of Fable OS'
     license=(GPL-3.0-only)
-    depends=("fable-art=$pkgver" glib2 shared-mime-info libarchive udisks2 util-linux wl-clipboard konsole fontconfig libgcc glibc)
+    depends=("fable-art=$pkgver" "fable-terminal=$pkgver" glib2 shared-mime-info libarchive udisks2 util-linux wl-clipboard fontconfig libgcc glibc)
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-files" "$pkgdir/usr/bin/fable-files"
     install -Dm644 "$_src/files/fable-files.desktop" "$pkgdir/usr/share/applications/fable-files.desktop"
     install -Dm644 "$_src/files/ui/files.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-files.svg"
@@ -127,7 +131,7 @@ package_fable-settings() {
     pkgdesc='Settings of Fable OS: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, users and updates'
     license=(GPL-3.0-only)
     depends=(networkmanager bluez-utils libpulse wlr-randr accountsservice upower pacman-contrib glib2 curl libnotify xkeyboard-config
-        kdialog konsole fastfetch polkit fontconfig libgcc glibc)
+        "fable-files=$pkgver" "fable-terminal=$pkgver" fastfetch polkit fontconfig libgcc glibc)
     optdepends=('fable-store: install the updates it finds')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-settings" "$pkgdir/usr/bin/fable-settings"
     install -Dm644 "$_src/settings/fable-settings.desktop" "$pkgdir/usr/share/applications/fable-settings.desktop"
@@ -142,6 +146,15 @@ package_fable-notes() {
     install -Dm644 -t "$pkgdir/usr/share/applications" "$_src"/notes/fable-{notes,stickies}.desktop
     install -Dm644 "$_src/notes/ui/notes.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-notes.svg"
     install -Dm644 "$_src/notes/ui/stickies.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-stickies.svg"
+}
+
+package_fable-terminal() {
+    pkgdesc='Trident, the terminal of Fable OS'
+    license=(GPL-3.0-only)
+    depends=(adwaita-fonts fontconfig wayland libxkbcommon libgcc glibc)
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/trident" "$pkgdir/usr/bin/trident"
+    install -Dm644 "$_src/terminal/trident.desktop" "$pkgdir/usr/share/applications/trident.desktop"
+    install -Dm644 "$_src/terminal/trident.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/trident.svg"
 }
 
 package_fable-login() {
@@ -172,13 +185,11 @@ package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" brave-bin fish fastfetch konsole base-devel)
-    backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc etc/xdg/konsolerc)
+    depends=("fable-session=$pkgver" "fable-desktop=$pkgver" "fable-lens=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" brave-bin fish fastfetch base-devel)
+    backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
     install -Dm644 "$_src/desktop/terminal/config.jsonc" "$pkgdir/etc/xdg/fastfetch/config.jsonc"
     install -Dm644 "$_src/desktop/terminal/logo.txt" "$pkgdir/usr/share/fastfetch/logos/fable"
-    install -Dm644 -t "$pkgdir/usr/share/konsole" "$_src"/desktop/terminal/{Fable.profile,FableGold.colorscheme}
-    install -Dm644 "$startdir/konsolerc" "$pkgdir/etc/xdg/konsolerc"
     install -Dm644 "$startdir/fable.fish" "$pkgdir/usr/share/fish/vendor_conf.d/fable.fish"
     install -Dm644 "$startdir/first-login.desktop" "$pkgdir/etc/skel/.config/autostart/fable-desktop.desktop"
 }

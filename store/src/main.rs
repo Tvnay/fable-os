@@ -17,12 +17,12 @@ slint::include_modules!();
 
 const POPULAR: &[&str] = &["brave-bin", "vlc", "gimp", "libreoffice-fresh", "obs-studio", "krita", "inkscape", "blender", "steam", "thunderbird", "audacity", "kdenlive",
     "telegram-desktop", "signal-desktop", "godot", "chromium", "qbittorrent", "handbrake", "darktable", "lutris", "discord", "keepassxc", "firefox", "mpv"];
-const CATEGORIES: &[(&str, &str)] = &[("Popular", ""), ("Internet", ";Network;"), ("Sound & video", ";AudioVideo;"), ("Graphics", ";Graphics;"), ("Games", ";Game;"), ("Office", ";Office;"), ("Development", ";Development;"), ("Tools", ";Utility;")];
+const CATEGORIES: &[(&str, &str)] = &[("Trending", ""), ("Popular", ""), ("Internet", ";Network;"), ("Sound & video", ";AudioVideo;"), ("Graphics", ";Graphics;"), ("Games", ";Game;"), ("Office", ";Office;"), ("Development", ";Development;"), ("Tools", ";Utility;")];
 
 enum Ask { Remove(Kind, String, String), UpdateAll }
 
 struct State {
-    index: Arc<Index>, installed: HashMap<String, String>, picked: HashMap<usize, usize>, icons: HashMap<usize, Option<Image>>,
+    index: Arc<Index>, trending: Vec<Image>, installed: HashMap<String, String>, picked: HashMap<usize, usize>, icons: HashMap<usize, Option<Image>>,
     list: Vec<usize>, query: String, open: Option<usize>, updates: Option<Vec<Update>>, problems: Vec<String>, plan: aur::Plan, ask: Option<Ask>, preparing: bool,
 }
 struct Ctx { ui: App, s: RefCell<State> }
@@ -60,7 +60,9 @@ impl State {
     }
     fn source(&self, i: usize) -> Source<'_> { let e = self.index.app(i); let k = self.picked(i, &e); e.sources().nth(k).or(e.sources().next()).unwrap() }
     fn icon(&mut self, i: usize) -> Option<Image> {
-        let path = self.index.app(i).icon.to_string();
+        let e = self.index.app(i);
+        if let Some(k) = index::TRENDING.iter().position(|t| t.1 == e.title) { return self.trending.get(k).cloned() }
+        let path = e.icon.to_string();
         self.icons.entry(i).or_insert_with(|| if path.is_empty() { None } else if path.ends_with(".jxl") { jxl(&path) } else { Image::load_from_path(path.as_ref()).ok() }).clone()
     }
     fn row(&mut self, i: usize) -> Row {
@@ -115,7 +117,8 @@ impl Ctx {
             v.sort();
             v.into_iter().map(|v| v.2).collect()
         } else if !q.is_empty() { x.search(&q, 80) }
-        else if ui.get_category() == 0 { POPULAR.iter().filter_map(|p| x.find(Kind::Repo, p).map(|f| f.0)).collect() }
+        else if ui.get_category() == 0 { index::TRENDING.iter().filter_map(|t| x.find(Kind::Repo, t.0).or_else(|| x.find(Kind::Aur, &format!("{}-bin", t.0))).map(|f| f.0)).collect() }
+        else if ui.get_category() == 1 { POPULAR.iter().filter_map(|p| x.find(Kind::Repo, p).map(|f| f.0)).collect() }
         else {
             let cat = CATEGORIES[ui.get_category() as usize].1;
             let mut v: Vec<(String, usize)> = (0..x.len()).filter(|&i| x.app(i).cats.contains(cat)).map(|i| (x.app(i).title.to_lowercase(), i)).collect();
@@ -300,7 +303,8 @@ fn window(updates: bool) -> Result<(), slint::PlatformError> {
     ui.set_categories(strings(CATEGORIES.iter().map(|c| c.0.into())));
     if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output() { ui.set_mono(String::from_utf8_lossy(&o.stdout).as_ref().into()) }
     let index = Arc::new(Index::load().unwrap_or_else(|_| Index::empty()));
-    let ctx = Rc::new(Ctx { ui, s: RefCell::new(State { index, installed: ops::installed(), picked: HashMap::new(), icons: HashMap::new(), list: vec![], query: String::new(), open: None, updates: None, problems: vec![], plan: Default::default(), ask: None, preparing: false }) });
+    let trending = slint::Model::iter(&ui.get_trending_icons()).collect();
+    let ctx = Rc::new(Ctx { ui, s: RefCell::new(State { index, trending, installed: ops::installed(), picked: HashMap::new(), icons: HashMap::new(), list: vec![], query: String::new(), open: None, updates: None, problems: vec![], plan: Default::default(), ask: None, preparing: false }) });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body }) }} }

@@ -1,0 +1,18 @@
+[package]
+name = "trident"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "The terminal of Fable OS"
+
+[dependencies]
+alacritty_terminal = { version = "0.26", default-features = false }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash", "fontconfig"] }
+libc = "0.2"
+smithay-client-toolkit = { version = "0.19", default-features = false }
+smithay-clipboard = "0.7"
+winit = { version = "0.30", default-features = false, features = ["wayland", "wayland-dlopen", "rwh_06"] }
+
+[profile.release]
+strip = true
+panic = "abort"

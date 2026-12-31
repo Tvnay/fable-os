@@ -17,9 +17,9 @@ cups cups-pk-helper system-config-printer gutenprint foomatic-db foomatic-db-gut
 ufw
 
 # Fable's own desktop
-fable-session fable-login fable-files fable-settings fable-notes fable-boot fable-store fable-os
+fable-session fable-login fable-files fable-settings fable-notes fable-terminal fable-boot fable-store fable-os
 wlr-randr accountsservice
-swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic polkit-kde-agent plasma-integration
+swayidle grim xdg-desktop-portal-gtk xdg-desktop-portal-cosmic plasma-integration
 
 # Everyday apps
 brave-bin
@@ -28,7 +28,7 @@ thunderbird
 okular gwenview vlc vlc-plugins-all kate kcalc ark unrar 7zip
 gvfs-mtp
 simple-scan snapshot partitionmanager plasma-systemmonitor spectacle
-konsole fish fastfetch nano git
+fish fastfetch nano git
 
 # Fonts, including Indian, Chinese, Japanese and Korean scripts, emoji and Word documents
 noto-fonts noto-fonts-cjk noto-fonts-emoji adwaita-fonts ttf-liberation ttf-carlito ttf-caladea

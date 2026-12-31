@@ -5,7 +5,7 @@
     LogOut: "fable-shell menu",
     LockScreen: "fable-shell lock",
     Suspend: "systemctl suspend",
-    Terminal: "konsole",
+    Terminal: "trident",
     WebBrowser: "brave",
     HomeFolder: "fable-files",
     Screenshot: "fable-shell screenshot",

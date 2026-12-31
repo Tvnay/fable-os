@@ -261,6 +261,22 @@ pub fn icon_names() -> HashMap<String, String> {
     out
 }
 
+/// Whether a file name suits one of the patterns: "*.png", "*.[pP][nN][gG]", "image/png" or "image/*". No patterns suit everything.
+pub fn fits(name: &str, patterns: &[String], names: &HashMap<String, String>) -> bool {
+    fn glob(p: &[char], n: &[char]) -> bool {
+        match p {
+            [] => n.is_empty(),
+            ['*', rest @ ..] => (0..=n.len()).any(|i| glob(rest, &n[i..])),
+            ['[', rest @ ..] if rest.contains(&']') => { let end = rest.iter().position(|c| *c == ']').unwrap_or(0); n.first().is_some_and(|c| rest[..end].contains(c)) && glob(&rest[end + 1..], &n[1..]) }
+            [c, rest @ ..] => n.first().is_some_and(|x| *c == '?' || c == x) && glob(rest, &n[1..]),
+        }
+    }
+    let low = name.to_lowercase();
+    let kind = low.match_indices('.').find_map(|(k, _)| names.get(&low[k + 1..])).and_then(|v| v.split(' ').next()).unwrap_or("");
+    let chars = |s: &str| s.to_lowercase().chars().collect::<Vec<_>>();
+    patterns.is_empty() || patterns.iter().any(|p| if p.contains('/') { glob(&chars(&p.replace('/', "-")), &chars(kind)) } else { glob(&chars(p), &chars(name)) })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +285,12 @@ mod tests {
     fn room(n: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("fable-files-{n}-{}", std::process::id())); let _ = fs::remove_dir_all(&d); fs::create_dir_all(d.join("a")).unwrap(); fs::create_dir_all(d.join("b")).unwrap(); d }
     fn read(p: PathBuf) -> String { fs::read_to_string(p).unwrap() }
 
+    #[test] fn patterns_choose_files() {
+        let names = HashMap::from([("png".to_string(), "image-png  image-x-generic".to_string())]);
+        let ok = |n: &str, p: &str| fits(n, &p.split_whitespace().map(String::from).collect::<Vec<_>>(), &names);
+        assert!(ok("a.PNG", "image/png") && ok("a.png", "image/*") && ok("a.png", "*.jpg *.[pP][nN][gG]") && ok("x", "") && ok("x", "*"));
+        assert!(!ok("a.txt", "image/*") && !ok("png", "*.png") && !ok("a.pngx", "*.png"));
+    }
     #[test] fn never_overwrites() {
         let d = room("keep");
         fs::write(d.join("a/x.txt"), "new").unwrap(); fs::write(d.join("b/x.txt"), "old").unwrap();

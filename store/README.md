@@ -4,6 +4,7 @@ One place to find, install, update and remove apps on Arch-based systems: the Ar
 
 - **One search.** An app that exists in several places is one result with a button for each source. The catalogue is kept on your computer, so what you type is never sent anywhere.
 - **AUR with a review.** You see the build files (or what changed since last time) and warnings about new packages, changed maintainers, few votes and look-alike names. What you reviewed is exactly what gets built.
+- **Trending.** The first page lists the 18 open-source [Crafting Apps](https://getartcraft.com/apps): documents, spreadsheets, presentations, PDFs, photos, video, sound and more. They are early versions, so keep copies of important files.
 - **Builds in a sandbox.** An AUR build cannot see your files, your keys or your session.
 - **Never runs as root.** Changes go through `pkexec pacman`, which shows the command and asks for your password.
 

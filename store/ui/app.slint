@@ -73,6 +73,8 @@ export component App inherits Window {
     preferred-width: 980px; preferred-height: 660px; min-width: 700px; min-height: 480px;
     default-font-size: 13px;
 
+    // In the order of TRENDING in index.rs.
+    out property <[image]> trending-icons: [@image-url("crafts/wordcraft.png"), @image-url("crafts/gridcraft.png"), @image-url("crafts/deckcraft.png"), @image-url("crafts/pdfcraft.png"), @image-url("crafts/photocraft.png"), @image-url("crafts/lightcraft.png"), @image-url("crafts/vectorcraft.png"), @image-url("crafts/filmcraft.png"), @image-url("crafts/soundcraft.png"), @image-url("crafts/effectcraft.png"), @image-url("crafts/anicraft.png"), @image-url("crafts/designcraft.png"), @image-url("crafts/figcraft.png"), @image-url("crafts/cadcraft.png"), @image-url("crafts/texturecraft.png"), @image-url("crafts/materialcraft.png"), @image-url("crafts/stencilcraft.png"), @image-url("crafts/craft-anything.png")];
     in-out property <int> tab: 0;                 // 0 discover, 1 installed, 2 updates
     in-out property <int> page: 0;                // 0 list, 1 app, 2 review
     in property <[Row]> rows;

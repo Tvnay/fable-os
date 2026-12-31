@@ -192,7 +192,7 @@ impl Sys {
             "theme" => { conf::save("theme", x)?; conf::save("wallpaper", "")?; tell_shell(&["reload"]); Ok(String::new()) }
             "picture-pick" => {
                 // Cancel is an answer too.
-                let Ok(f) = run_long(&["kdialog", "--getopenfilename", &pictures_dir().to_string_lossy(), "image/png image/jpeg"]) else { return Ok(String::new()) };
+                let Ok(f) = run_long(&["fable-files", "--pick", "open", "--title", "Choose a wallpaper", "--button", "Use", "--suit", "image/png image/jpeg", &pictures_dir().to_string_lossy()]).map(|f| f.trim_end_matches('\0').to_owned()) else { return Ok(String::new()) };
                 if f.is_empty() { Ok(f) } else { self.act(&format!("picture|{f}"), "") }
             }
             "dock" => { conf::save("dock-size", &format!("{}", (DOCK.0 + v.parse::<f32>().unwrap_or(0.5) * (DOCK.1 - DOCK.0)).round()))?; tell_shell(&["reload"]); Ok(String::new()) }
@@ -273,14 +273,14 @@ impl Sys {
                 self.account(&format!("/org/freedesktop/Accounts/User{}", uid()))?.call::<_, _, ()>("SetRealName", &(v,)).map_err(why)?;
                 Ok(String::new())
             }
-            "password" => open(&["konsole", "--hold", "-e", "passwd"]),
+            "password" => open(&["trident", "--hold", "-e", "passwd"]),
             "user-new" => {
                 let v = v.trim();
                 if !valid_user(v) { return Err("Use small letters, digits, - and _ only, starting with a letter".into()) }
                 let p = Proxy::new(self.bus()?, "org.freedesktop.Accounts", "/org/freedesktop/Accounts", "org.freedesktop.Accounts").map_err(why)?;
                 // 0 is an ordinary account, 1 an administrator.
                 let _: OwnedObjectPath = p.call("CreateUser", &(v, v, 0i32)).map_err(why)?;
-                open(&["konsole", "--hold", "-e", "pkexec", "passwd", v])?;
+                open(&["trident", "--hold", "-e", "pkexec", "passwd", v])?;
                 Ok(format!("{v} was added. Type a password for it in the terminal; the account cannot be used before that."))
             }
 

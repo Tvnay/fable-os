@@ -204,7 +204,7 @@ component Pane inherits Rectangle {
 }
 
 export component App inherits Window {
-    title: "Fable Files";
+    title: root.pick != "" ? root.pick-title : "Fable Files";
     icon: @image-url("files.svg");
     background: C.page;
     preferred-width: 860px; preferred-height: 540px; min-width: 560px; min-height: 380px;
@@ -215,6 +215,11 @@ export component App inherits Window {
     in-out property <bool> grid;
     in-out property <bool> hidden;
     in-out property <bool> show-places: true;
+    in property <string> pick;                    // the button when another program asks for files
+    in property <string> pick-title;
+    in property <bool> pick-save;
+    in-out property <string> pick-name;
+    callback choose(string);
     in property <bool> can-back;
     in property <bool> can-forward;
     in property <[Place]> places;
@@ -293,7 +298,7 @@ export component App inherits Window {
         }
         keys := FocusScope {
             key-pressed(e) => {
-                if e.text == Key.Menu { menu.show({ x: root.width / 3, y: root.height / 3 }); return accept; }
+                if e.text == Key.Menu && root.pick == "" { menu.show({ x: root.width / 3, y: root.height / 3 }); return accept; }
                 if root.key(e.text, e.modifiers.control, e.modifiers.shift) { accept } else { reject }
             }
             VerticalLayout {
@@ -316,7 +321,7 @@ export component App inherits Window {
                         VerticalLayout { alignment: center; HorizontalLayout { spacing: 3px;
                             Tool { text: "Hidden files"; on: root.hidden; glyph: "M2.5 12C7 5 17 5 21.5 12C17 19 7 19 2.5 12M12 9A3 3 0 1 0 12 15A3 3 0 1 0 12 9"; clicked => { root.act("hidden"); } }
                             Tool { text: "Places"; on: root.show-places; glyph: "M3 5H21V19H3ZM9 5V19"; clicked => { root.show-places = !root.show-places; } }
-                            Tool { text: "Terminal"; glyph: "M3 4H21V20H3ZM7 9L10 12L7 15M12 15H16"; clicked => { root.act("terminal"); } }
+                            if root.pick == "": Tool { text: "Terminal"; glyph: "M3 4H21V20H3ZM7 9L10 12L7 15M12 15H16"; clicked => { root.act("terminal"); } }
                         } }
                         VerticalLayout { alignment: center; padding-left: 8px; search := LineEdit { width: 150px; height: 27px; font-size: 12px; placeholder-text: "Filter this folder"; accessible-label: "Filter this folder"; edited(t) => { root.filter(t); } accepted => { keys.focus(); }
                             key-pressed(e) => { if e.text == Key.Escape { self.text = ""; root.filter(""); keys.focus(); return accept; } reject } } }
@@ -348,13 +353,27 @@ export component App inherits Window {
                         horizontal-stretch: 1; preferred-width: 200px; side: root.side; current: root.current; grid: root.grid; data: root.data;
                         visible: true;
                         to-tab(i) => { root.tab(i); } add-tab => { root.tab(-1); } close-tab(i) => { root.close-tab(i); } crumb(i) => { root.crumb(i); } sort(k) => { root.sort(k); }
-                        press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right { menu.show(p); } }
+                        press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right && root.pick == "" { menu.show(p); } }
                         click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); }
                     }
                 }
-                Rectangle {
+                if root.pick != "": Rectangle {
                     background: C.bar;
-                    VerticalLayout {
+                    HorizontalLayout {
+                        padding: 9px; padding-left: 12px; padding-right: 12px; spacing: 8px;
+                        if root.pick-save: Label { text: "Name"; font-weight: 600; }
+                        if root.pick-save: LineEdit { height: 28px; horizontal-stretch: 3; font-size: 12px; accessible-label: "Name"; text <=> root.pick-name; accepted(t) => { root.choose(t); }
+                            init => { self.focus(); self.select-all(); }
+                            key-pressed(e) => { if e.text == Key.Escape { root.act("close"); return accept; } reject } }
+                        if !root.pick-save || root.failed: Label { height: 28px; horizontal-stretch: 2; min-width: 50px; preferred-width: 50px; text: root.status != "" ? root.status : root.path; color: root.failed ? #ffb0a8 : C.dim; }
+                        Key-button { height: 28px; horizontal-stretch: 0; text: "New Folder"; clicked => { root.act("mkdir"); } }
+                        Key-button { height: 28px; horizontal-stretch: 0; text: "Cancel"; clicked => { root.act("close"); } }
+                        Key-button { height: 28px; horizontal-stretch: 0; strong: true; text: root.pick; clicked => { root.choose(root.pick-name); } }
+                    }
+                }
+                Rectangle {
+                    background: C.bar; visible: root.pick == ""; height: root.pick == "" ? bottom.preferred-height : 0px; clip: true;
+                    bottom := VerticalLayout {
                         padding: 6px; padding-left: 10px; padding-right: 10px; spacing: 6px;
                         line := LineEdit { height: 25px; font-size: 12px; placeholder-text: "Type a folder to go to, or a command to run here"; accessible-label: "Folder or command"; accepted(t) => { root.run(t); self.text = ""; keys.focus(); }
                             key-pressed(e) => { if e.text == Key.Escape { self.text = ""; keys.focus(); return accept; } reject } }

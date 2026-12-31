@@ -24,6 +24,12 @@ Dragging moves; hold Ctrl to copy. The field at the bottom takes a folder to go 
 
 `cargo test` checks all of this on real files in a temporary folder.
 
+## Choosing files for another program
+
+    fable-files --pick open|many|folder|save [--title T] [--button B] [--name N] [--suit "*.png image/jpeg"] [FOLDER]
+
+prints each chosen path followed by a zero byte. Without a choice it prints nothing and ends with 1.
+
 ## Not there yet
 
 Previews of pictures, phones, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.
