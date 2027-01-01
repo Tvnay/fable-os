@@ -11,5 +11,6 @@ enable accounts-daemon.service
 enable systemd-timesyncd.service
 enable systemd-resolved.service
 enable ufw.service
+enable systemd-oomd.service
 enable fstrim.timer
 enable paccache.timer

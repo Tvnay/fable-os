@@ -11,6 +11,7 @@
 | `fable-notes` | Fable Notes and sticky notes |
 | `fable-login` | The login page. Installing it switches nothing on, see [`shell/`](../shell/#login-page). |
 | `fable-release` | The name and the services of Fable OS. Only for the image, see [`release/`](../release/). |
+| `fable-tuning` | Settings for memory, sound priority and shutting down: compressed memory instead of a swap partition, one program closes instead of the whole computer freezing, and a program that does not answer holds up shutting down for 10 seconds at most. |
 | `fable-live` | The installer and what the USB stick needs. Only for the image, see [`installer/`](../installer/). |
 | `fable-art` | The icons, wallpaper and colours both desktops share |
 | `fable-desktop` | Themes, widgets, icons and the `fable-desktop on` / `off` command. Installing it changes nobody's desktop until they run it. |

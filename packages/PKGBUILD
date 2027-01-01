@@ -1,7 +1,7 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps fab-connekt)
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps fab-connekt fable-tuning)
 pkgver=0.8.1
 pkgrel=3
 url=https://github.com/Tvnay/fable-os
@@ -227,13 +227,12 @@ package_fable-os() {
 package_fable-release() {
     pkgdesc='Name and services of Fable OS. Only for systems that are Fable OS'
     license=(MIT GPL-3.0-only)
-    depends=(filesystem "fable-os=$pkgver" "fable-login=$pkgver" zram-generator sudo mkinitcpio plymouth grub btrfs-progs gsettings-desktop-schemas libgcc glibc)
+    depends=(filesystem "fable-os=$pkgver" "fable-login=$pkgver" "fable-tuning=$pkgver" sudo mkinitcpio plymouth grub btrfs-progs gsettings-desktop-schemas libgcc glibc)
     cd "$_src/release"
     install -Dm644 -t "$pkgdir/usr/share/fable-os/release" os-release issue
     install -Dm755 -t "$pkgdir/usr/lib/fable-os" fable-release
     install -Dm644 -t "$pkgdir/usr/share/libalpm/hooks" fable-release.hook
     install -Dm644 fable.preset "$pkgdir/usr/lib/systemd/system-preset/80-fable.preset"
-    install -Dm644 -t "$pkgdir/usr/lib/systemd" zram-generator.conf
     install -Dm644 "$_src/terminal/trident.svg" "$pkgdir/usr/share/pixmaps/fable-os.svg"
     install -m755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-undo" "$pkgdir/usr/lib/fable-os/"
     install -Dm644 fable-undo.hook "$pkgdir/usr/share/libalpm/hooks/00-fable-undo.hook"
@@ -251,6 +250,22 @@ package_fable-release() {
         touch "$k/fable-revoked"
     fi
     _anon
+}
+
+package_fable-tuning() {
+    pkgdesc='Memory, sound priority and shutdown settings of Fable OS'
+    arch=(any)
+    license=(MIT)
+    depends=(zram-generator rtkit systemd)
+    cd "$_src/release/tuning"
+    local s=$pkgdir/usr/lib/systemd
+    install -Dm644 -t "$s" zram-generator.conf
+    install -Dm644 sysctl.conf "$pkgdir/usr/lib/sysctl.d/70-fable.conf"
+    install -Dm644 tmpfiles.conf "$pkgdir/usr/lib/tmpfiles.d/fable-tuning.conf"
+    install -Dm644 oomd.conf "$s/system/system.slice.d/10-fable-oomd.conf"
+    install -Dm644 oomd.conf "$s/user/slice.d/10-fable-oomd.conf"
+    install -Dm644 stop.conf "$s/system.conf.d/10-fable.conf"
+    install -Dm644 stop.conf "$s/user.conf.d/10-fable.conf"
 }
 
 package_fable-live() {
