@@ -24,16 +24,18 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 
 ## Install
 
-As packages, which pacman then keeps track of:
+As packages, on Arch and Arch-based systems. pacman then keeps track of them:
 
     git clone https://github.com/Tvnay/fable-os.git
     cd fable-os/packages
     makepkg -s
-    sudo pacman -U *.pkg.tar.zst
+    sudo pacman -U fab-connekt-*.pkg.tar.zst fable-{apps,art,files,notes,session,settings,store,terminal}-*.pkg.tar.zst
 
-Then log out and pick **Fable OS** on the login screen. Your current desktop stays in that list, unchanged.
+Then log out and pick **Fable OS** on the login screen. Your current desktop stays in that list.
 
-To have the look in KDE Plasma instead: `fable-desktop on`, and `fable-desktop off` puts the old desktop back.
+**Do not install every package in that folder.** `fable-name`, `fable-release` and `fable-live` are for the Fable OS image: they rename your system, change who may act as administrator, and add the installer, which can erase disks. What the others do is in [`packages/`](packages/).
+
+To have the look in KDE Plasma instead, install `fable-art`, `fable-desktop` and `fable-lens` from the same folder. Then `fable-desktop on` switches it on, and `fable-desktop off` puts the old desktop back.
 
 Or for your user only, without root:
 
