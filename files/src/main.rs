@@ -1,6 +1,7 @@
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../../shell/src/dnd.rs"]
 mod dnd;
+mod convert;
 mod ops;
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../../shell/src/theme.rs"]
@@ -31,7 +32,7 @@ enum Ask { Folder, Rename(PathBuf), Put { items: Vec<PathBuf>, dir: PathBuf, mov
 enum Pick { Open, Many, Folder, Save }
 struct State {
     pick: Option<Pick>, suit: Vec<String>, picks: Vec<PathBuf>,
-    pane: Files, hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>,
+    pane: Files, hidden: bool, drives: Vec<Drive>, drives_seen: String, places: Vec<PathBuf>, apps: Vec<PathBuf>, formats: Vec<&'static str>,
     held: (Vec<PathBuf>, bool), undo: Vec<(PathBuf, PathBuf)>, ask: Option<Ask>, typed: (String, Option<Instant>), names: HashMap<String, String>, icons: HashMap<String, Image>,
 }
 struct Ctx { ui: App, s: RefCell<State>, stop: Arc<AtomicBool>, dnd: RefCell<Option<(Dnd, WlSurface)>>, dropped: RefCell<Option<Vec<PathBuf>>> }
@@ -303,6 +304,24 @@ impl Ctx {
         let gone = items.clone();
         self.job(move |_, _| ops::trash(&items).map(|_| format!("{} moved to the trash", what(&items))), move |c| { c.s.borrow_mut().undo = gone.into_iter().filter(|p| p.symlink_metadata().is_err()).filter_map(|p| Some((ops::in_trash(&p)?, p))).collect(); c.around() });
     }
+    /// Makes the selected files again as another kind, each beside the old one.
+    fn convert(&self, i: usize) {
+        let Some(to) = self.s.borrow().formats.get(i).copied() else { return };
+        let files: Vec<PathBuf> = self.chosen().into_iter().filter(|f| !convert::is(f, to)).collect();
+        let last = Arc::new(std::sync::Mutex::new(None));
+        let made = last.clone();
+        self.job(move |stop, tell| {
+            let mut errors = vec![];
+            for f in &files {
+                let doing = format!("Making {} from {}…", to.to_uppercase(), name(f));
+                tell(doing.clone());
+                let mut before = 0;
+                match convert::convert(f, to, stop, |n| if n / 1_000_000 > before { before = n / 1_000_000; tell(format!("{doing} {}", ops::bytes(n))) }) { Ok(p) => *made.lock().unwrap() = Some(p), Err(e) => errors.push(e) }
+                if stop.load(Ordering::Relaxed) { return Err("Cancelled".into()) }
+            }
+            match (errors.len(), &*made.lock().unwrap()) { (0, Some(p)) if files.len() == 1 => Ok(format!("Made {}", name(p))), (0, _) => Ok(format!("Made {} as {}", many(files.len()), to.to_uppercase())), (1, _) => Err(errors.remove(0)), (k, _) => Err(format!("{} (and {} more problems)", errors[0], k - 1)) }
+        }, move |c| if let Some(p) = &*last.lock().unwrap() { c.load(Some(p)) });
+    }
     fn undo(&self) {
         let list = std::mem::take(&mut self.s.borrow_mut().undo);
         if list.is_empty() { return }
@@ -461,7 +480,11 @@ impl Ctx {
         if self.s.borrow().pick.is_some() { if let [f] = &one[..] && f.is_file() { self.ui.set_pick_name(name(f).into()) } return }
         let apps = if let [one] = &one[..] && one.is_file() { apps_for(&kind_of(one)) } else { vec![] };
         self.ui.set_apps(strings(apps.iter().map(|a| std::fs::read_to_string(a).ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("Name=")).map(String::from)).unwrap_or(name(a)))));
-        self.s.borrow_mut().apps = apps;
+        let formats = if self.ui.get_trash() { vec![] } else { convert::formats(&one) };
+        let slices = formats.iter().enumerate().map(|(i, f)| { let (path, (x, y)) = convert::part(i, formats.len()); Slice { name: f.to_uppercase().into(), path: path.into(), x, y } });
+        self.ui.set_slices(ModelRc::new(VecModel::from_iter(slices)));
+        let mut s = self.s.borrow_mut();
+        (s.apps, s.formats) = (apps, formats);
     }
     /// After a press without dragging: a plain click on one of several selected items selects only that one.
     fn click(&self, i: usize, ctrl: bool, shift: bool) {
@@ -641,7 +664,7 @@ fn main() -> Result<(), slint::PlatformError> {
     d.set_user_data(Rc::new(()));
     ui.set_data(d);
     let suit = said.get("suit").map(|s| s.split_whitespace().map(String::from).collect()).unwrap_or_default();
-    let s = State { pick, suit, picks: vec![], pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
+    let s = State { pick, suit, picks: vec![], pane: Files::new(dir), hidden: false, drives: vec![], drives_seen: String::new(), places: vec![], apps: vec![], formats: vec![], held: Default::default(), undo: vec![], ask: None, typed: Default::default(), names: ops::icon_names(), icons: HashMap::new() };
     let ctx = Rc::new(Ctx { ui, s: RefCell::new(s), stop: Default::default(), dnd: Default::default(), dropped: Default::default() });
     CTX.set(Some(ctx.clone()));
     let ui = &ctx.ui;
@@ -672,6 +695,8 @@ fn main() -> Result<(), slint::PlatformError> {
     on!(on_filter, |c, t| { c.s.borrow_mut().pane.filter = t.into(); c.load(None) });
     on!(on_choose, |c, n| c.choose(&n));
     on!(on_run, |c, t| c.run(&t));
+    on!(on_convert, |c, i| c.convert(i as usize));
+    on!(on_over, |c, x, y| match convert::over((x, y), c.s.borrow().formats.len()) { convert::Over::Middle => -1, convert::Over::Part(i) => i as i32, convert::Over::Outside => -2 });
     on!(on_open_with, |c, i| { let a = c.s.borrow().apps.get(i as usize).cloned(); if let Some(a) = a { start(Command::new("gio").arg("launch").arg(a).args(c.chosen())) } });
     on!(on_label, |c, l| { let r: Res = c.chosen().iter().try_for_each(|p| ops::set_label(p, l as usize)); c.load(None); if let Err(e) = r { c.say(&e, true) } });
     on!(on_answer, |c, i, t| c.answer(i, &t));

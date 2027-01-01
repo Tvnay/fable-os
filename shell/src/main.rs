@@ -1,6 +1,9 @@
 //! The shell of Fable OS. The window manager starts it, and leaving it (log out) ends the session.
 mod apps;
 #[allow(dead_code)] // Fable Files uses the rest
+#[path = "../../files/src/convert.rs"]
+mod convert;
+#[allow(dead_code)] // Fable Files uses the rest
 mod dnd;
 mod draw;
 mod hw;
@@ -24,7 +27,8 @@ use cosmic_protocols::{
 };
 use dnd::{Dnd, Drag};
 use draw::{Painter, Rect, Scene};
-use panels::{Live, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, WIDGETS, Win, slider};
+use convert::{EDGE, Over};
+use panels::{Live, Ring, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, WIDGETS, Win, slider};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -63,6 +67,7 @@ use smithay_client_toolkit::{
 };
 use std::os::unix::process::CommandExt as _;
 use std::{
+    collections::HashMap,
     env, fs,
     os::unix::net::UnixDatagram,
     path::PathBuf,
@@ -93,6 +98,8 @@ struct Panel {
 
 /// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
 const SLOW: Duration = Duration::from_millis(100);
+/// How long a file is held still before it can be converted.
+const HOLD: Duration = Duration::from_millis(450);
 /// Between two steps of the wave in the island.
 const WAVE: Duration = Duration::from_millis(50);
 
@@ -136,8 +143,10 @@ struct Shell {
     /// Drags from and to other windows, and the folder that lies on the desktop.
     dnd: Option<Dnd>,
     desk: PathBuf,
-    /// The file on the desktop under the pressed button, and where that was.
-    held: Option<(PathBuf, (f32, f32))>,
+    /// The file on the desktop under the pressed button, and where and when that was.
+    held: Option<(PathBuf, (f32, f32), Instant)>,
+    /// Where files that are on their way to the desktop should lie.
+    wishes: HashMap<String, (f32, f32)>,
     clicked: Option<(PathBuf, Instant)>,
     scrolled: f64,
     /// The warmth of the screen that the window manager was last told.
@@ -281,6 +290,9 @@ fn main() {
             places: Ui::read_places(&apps::setting("widget-places")),
             wins: vec![],
             desk: vec![],
+            spots: Ui::read_spots(&apps::setting("desk-places")),
+            ring: None,
+            naming: None,
             picked: None,
             onto: None,
             names: ops::icon_names(),
@@ -327,6 +339,7 @@ fn main() {
         dnd,
         desk,
         held: None,
+        wishes: HashMap::new(),
         clicked: None,
         scrolled: 0.,
         stepped: Instant::now(),
@@ -378,9 +391,8 @@ impl Shell {
             Kind::Wallpaper | Kind::Outside => (0., 0., 0., 0.),
             Kind::Bar => (0., 0., 0., BAR),
             Kind::Desk => {
-                let (rows, cols) = self.ui.desk_grid();
-                let (dw, dh) = (cols as f32 * DESK.0, rows as f32 * DESK.1);
-                (w - dw - 6., BAR + 8., dw, dh)
+                let r = self.ui.desk_box();
+                (r.0, r.1, r.2, r.3)
             }
             Kind::Clock | Kind::Calendar | Kind::Weather => {
                 let r = self.ui.widget_rect(kind);
@@ -400,6 +412,14 @@ impl Shell {
             }
             Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, self.ui.centre_height()),
             Kind::News => (w - panels::NEWS - 10., BAR + 8., panels::NEWS, self.ui.news_height()),
+            Kind::Ring => {
+                let (x, y) = self.ui.ring.as_ref().map_or((0., 0.), |r| r.middle((w, h)));
+                (x - EDGE, y - EDGE, 2. * EDGE, 2. * EDGE)
+            }
+            Kind::Name => {
+                let at = self.ui.naming.as_ref().and_then(|n| self.ui.desk_places().into_iter().find(|p| p.0.path == n.0)).map_or(Rect(w / 2., h / 2., 0., 0.), |p| p.1);
+                ((at.0 + at.2 / 2. - 110.).clamp(4., w - 224.), (at.1 + 60.).min(h - 34.), 220., 30.)
+            }
             Kind::Menu => {
                 let mh = self.ui.menu_height();
                 let (x, y) = self.ui.menu_at;
@@ -431,12 +451,13 @@ impl Shell {
     fn add(&mut self, kind: Kind, output: &wl_output::WlOutput) {
         let surface = self.compositor.create_surface(&self.qh);
         let level = match kind {
-            Kind::Wallpaper => Layer::Background,
-            Kind::Desk | Kind::Clock | Kind::Calendar | Kind::Weather => Layer::Bottom,
+            // Under the widgets, whichever came first.
+            Kind::Wallpaper | Kind::Desk => Layer::Background,
+            Kind::Clock | Kind::Calendar | Kind::Weather => Layer::Bottom,
             // Panels on the top level get clear glass, the ones above it frosted glass.
             Kind::Island if self.ui.style.glass == "frosted" => Layer::Overlay,
             Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre | Kind::News => Layer::Top,
-            Kind::Start | Kind::Menu => Layer::Overlay,
+            Kind::Start | Kind::Menu | Kind::Ring | Kind::Name => Layer::Overlay,
         };
         let name = format!("fable-{}", format!("{kind:?}").to_lowercase());
         let layer = self.layers.create_layer_surface(&self.qh, surface, level, Some(name), Some(output));
@@ -451,7 +472,7 @@ impl Shell {
             Kind::Outside => 0,
             _ => -1,
         });
-        if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu) {
+        if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu | Kind::Name) {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
         let see_through = matches!(kind, Kind::Wallpaper | Kind::Desk | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
@@ -486,9 +507,14 @@ impl Shell {
 
     /// Reads the desktop folder and shows what is in it.
     fn show_desk(&mut self) {
-        self.ui.desk = ops::list(&self.desk, false, "", ops::Sort::Name, false).unwrap_or_default();
-        self.ui.desk.retain(|f| !f.up);
         let Some(o) = self.main.clone() else { return };
+        let list = ops::list(&self.desk, false, "", ops::Sort::Name, false);
+        let read = list.is_ok();
+        self.ui.desk = list.unwrap_or_default();
+        self.ui.desk.retain(|f| !f.up);
+        if read {
+            self.arrange();
+        }
         if self.ui.desk.is_empty() {
             return self.panels.retain(|p| p.kind != Kind::Desk);
         }
@@ -497,6 +523,32 @@ impl Shell {
         }
         self.settle_all(|p| p.kind == Kind::Desk);
         self.dirty(&[Kind::Desk]);
+    }
+
+    /// Every new file gets a place, and nobody else moves for it.
+    fn arrange(&mut self) {
+        let before = self.ui.spots.clone();
+        let names: Vec<String> = self.ui.desk.iter().map(|f| f.name.clone()).collect();
+        let new: Vec<&String> = names.iter().filter(|n| !before.iter().any(|s| s.0 == **n)).collect();
+        let mut gone = self.ui.spots.iter_mut().filter(|s| !names.contains(&s.0));
+        // One gone and one new is a file with another name.
+        if let ([one], Some(old), None) = (&new[..], gone.next(), gone.next())
+            && !self.wishes.contains_key(*one)
+        {
+            old.0 = one.to_string();
+        }
+        self.ui.spots.retain(|s| names.contains(&s.0));
+        for n in new.into_iter().filter(|n| !self.ui.spots.iter().any(|s| s.0 == **n)).cloned().collect::<Vec<_>>() {
+            let want = self.wishes.remove(&n);
+            self.ui.put(&n, want);
+        }
+        if self.ui.spots != before {
+            self.keep_places();
+        }
+    }
+    fn keep_places(&self) {
+        let lines: Vec<String> = self.ui.spots.iter().map(|(n, (x, y))| format!("{x:.0} {y:.0} {}", ops::encode(n.as_ref()))).collect();
+        apps::save("desk-places", &lines);
     }
 
     /// Files from any window, over the desktop or let go there.
@@ -517,14 +569,33 @@ impl Shell {
             self.ui.onto = onto;
             self.dirty(&[Kind::Desk]);
         }
-        let (Drag::Drop(_, _, copy, files), Some(to)) = (d, to) else { return };
+        let (Drag::Drop(s, at, copy, files), Some(mut to)) = (d, to) else { return };
+        // A folder let go on its own place only moves a little.
+        if files.contains(&to) {
+            to = self.desk.clone();
+        }
+        if let Some(i) = self.panels.iter().position(|p| *p.layer.wl_surface() == s).filter(|_| to == self.desk) {
+            let from = self.place(i);
+            // Where its picture was, which hangs from the mouse.
+            let want = (from.0 + at.0 - DESK.0 / 2. + 27., from.1 + at.1 - 6.);
+            for f in &files {
+                let Some(name) = f.file_name() else { continue };
+                if !copy && f.parent() == Some(&self.desk) {
+                    self.ui.put(&name.to_string_lossy(), Some(want));
+                } else if let Some(name) = ops::free(&self.desk.join(name)).file_name() {
+                    self.wishes.insert(name.to_string_lossy().into(), want);
+                }
+            }
+            self.keep_places();
+            self.settle_all(|p| p.kind == Kind::Desk);
+            self.dirty(&[Kind::Desk]);
+        }
         let tx = self.tx.clone();
         // shortcut: a big copy from another drive shows no progress, use the island for it when that is missed.
         std::thread::spawn(move || {
             for f in files.iter().filter(|f| **f != to) {
                 if let Err(e) = ops::place(f, &to, !copy, ops::Clash::KeepBoth, &AtomicBool::new(false), |_| ()) {
-                    let title = format!("Could not {} a file", if copy { "copy" } else { "move" });
-                    let _ = tx.send(Msg::Note(Note { id: 0, app: "Desktop".into(), icon: "fable-files".into(), title, body: e, actions: vec![], keep: false, time: String::new() }));
+                    let _ = tx.send(tell(if copy { "Could not copy a file" } else { "Could not move a file" }, e));
                 }
             }
         });
@@ -540,8 +611,73 @@ impl Shell {
         }
     }
 
+    /// Makes a file of another kind beside this one.
+    fn convert(&mut self, file: PathBuf, to: &'static str) {
+        let here = self.ui.desk_places().into_iter().find(|p| p.0.path == file).map(|p| (p.1.0, p.1.1));
+        if let (Some(at), Some(new)) = (here, convert::beside(&file, to)) {
+            self.wishes.insert(new.file_name().unwrap_or_default().to_string_lossy().into(), at);
+        }
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let (began, mut told) = (Instant::now(), false);
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let made = convert::convert(&file, to, &AtomicBool::new(false), |_| {
+                if !told && began.elapsed() > Duration::from_secs(2) {
+                    told = true;
+                    let _ = tx.send(tell("Converting…", format!("{name} to {}", to.to_uppercase())));
+                }
+            });
+            let _ = match made {
+                Ok(new) if told => tx.send(tell("Converted", format!("{} is ready", new.file_name().unwrap_or_default().to_string_lossy()))),
+                Ok(_) => Ok(()),
+                Err(e) => tx.send(tell("Could not convert", e)),
+            };
+        });
+    }
+
+    /// The mouse was held still on a file: what it can become appears around it.
+    fn open_ring(&mut self, file: PathBuf, at: (f32, f32)) {
+        let formats = convert::formats(std::slice::from_ref(&file));
+        let (false, Some(o)) = (formats.is_empty(), self.main.clone()) else { return };
+        self.held = None;
+        self.ui.ring = Some(Ring { file, formats, from: at, mouse: at });
+        self.add(Kind::Ring, &o);
+        self.dirty(&[Kind::Desk]);
+    }
+    fn close_ring(&mut self) -> Option<Ring> {
+        self.panels.retain(|p| p.kind != Kind::Ring);
+        self.dirty(&[Kind::Desk]);
+        self.ui.ring.take()
+    }
+
+    /// Gives a file on the desktop the typed name. Its ending stays.
+    fn rename(&mut self, file: PathBuf, text: &str) {
+        let Some(old) = self.ui.desk.iter().find(|f| f.path == file).cloned() else { return };
+        let (text, end) = (text.trim(), format!(".{}", old.split().1));
+        if text.is_empty() {
+            return;
+        }
+        let name = if end == "." || text.ends_with(&end) { text.to_owned() } else { format!("{text}{end}") };
+        match ops::rename(&file, &name) {
+            Ok(new) => {
+                self.ui.spots.iter_mut().filter(|s| s.0 == old.name).for_each(|s| s.0 = name.clone());
+                self.ui.picked = Some(new);
+                self.keep_places();
+                self.show_desk();
+            }
+            Err(e) => {
+                let _ = self.tx.send(tell("Could not rename it", e));
+            }
+        }
+    }
+
     fn close(&mut self) {
         let was = std::mem::take(&mut self.ui.open);
+        if was.contains(&Kind::Name)
+            && let Some((file, text, _)) = self.ui.naming.take()
+        {
+            self.rename(file, &text);
+        }
         self.panels.retain(|p| p.kind != Kind::Outside && !was.contains(&p.kind));
         self.ui.sure = None;
         self.drag = None;
@@ -986,6 +1122,47 @@ impl Shell {
                 }
                 self.clicked = Some((p, Instant::now()));
             }
+            Act::New(what) => {
+                let at = self.ui.menu_at;
+                self.close();
+                if !self.desk.is_dir() {
+                    return self.message(tell("There is no desktop folder", "Make a folder with the name Desktop in your home folder first".into()));
+                }
+                let (stem, end) = if what == "folder" { ("New Folder", "") } else { ("New Text Document", ".txt") };
+                let made = (1..).find_map(|n| {
+                    let p = self.desk.join(if n == 1 { format!("{stem}{end}") } else { format!("{stem} {n}{end}") });
+                    match if end.is_empty() { fs::create_dir(&p) } else { fs::File::create_new(&p).map(drop) } {
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                        r => Some(r.map(|_| p)),
+                    }
+                });
+                match made {
+                    Some(Ok(p)) => {
+                        self.wishes.insert(p.file_name().unwrap_or_default().to_string_lossy().into(), (at.0 - DESK.0 / 2., at.1 - 33.));
+                        self.show_desk();
+                        self.act(Act::Rename(p), at);
+                    }
+                    Some(Err(e)) => self.message(tell(&format!("Could not make a {stem}"), e.to_string())),
+                    None => {}
+                }
+            }
+            Act::Rename(p) => {
+                let Some(stem) = self.ui.desk.iter().find(|f| f.path == p).map(|f| f.split().0.to_owned()) else { return self.close() };
+                self.ui.picked = Some(p.clone());
+                self.ui.naming = Some((p, stem.clone(), true));
+                self.here = self.main.clone();
+                self.toggle(Kind::Name);
+                self.dirty(&[Kind::Desk]);
+                self.say(&format!("Name of {stem}. Type a new one and press Enter."));
+            }
+            Act::Formats(p) => {
+                let items = convert::formats(std::slice::from_ref(&p)).into_iter().map(|f| (format!("Convert to {}", f.to_uppercase()), Act::Convert(p.clone(), f))).collect();
+                self.menu(self.ui.menu_at, items);
+            }
+            Act::Convert(p, to) => {
+                self.close();
+                self.convert(p, to);
+            }
             Act::Open(words) => {
                 self.close();
                 apps::open(&words.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1115,7 +1292,12 @@ impl Shell {
                 self.ui.picked = Some(p.clone());
                 self.dirty(&[Kind::Desk]);
                 let with = |words: &[&str]| Act::Open(words.iter().map(|w| w.to_string()).chain([p.to_string_lossy().into()]).collect());
-                return self.menu(at, vec![("Open".into(), opening(&p)), ("Show in Files".into(), with(&["fable-files"])), (String::new(), Act::Nothing), ("Move to Trash".into(), with(&["gio", "trash", "--"]))]);
+                let mut items = vec![("Open".into(), opening(&p)), ("Show in Files".into(), with(&["fable-files"])), (String::new(), Act::Nothing), ("Rename…".into(), Act::Rename(p.clone()))];
+                if !convert::formats(std::slice::from_ref(&p)).is_empty() {
+                    items.push(("Convert To…".into(), Act::Formats(p.clone())));
+                }
+                items.extend([(String::new(), Act::Nothing), ("Move to Trash".into(), with(&["gio", "trash", "--"]))]);
+                return self.menu(at, items);
             }
             _ => return,
         };
@@ -1299,6 +1481,8 @@ impl Shell {
             Kind::Start => (34, 0, 0, 0),
             Kind::Centre | Kind::News => (panels::PANE as i32, 0, 0, 0),
             Kind::Menu => (14, 0, 0, 0),
+            Kind::Ring => (EDGE as i32, 0, 0, 0),
+            Kind::Name => (12, 0, 0, 0),
             Kind::Island => ((self.ui.size.1 / 2.).min(30.) as i32, 0, 0, 0),
             _ => (28, 0, 0, 0),
         };
@@ -1321,6 +1505,7 @@ impl Shell {
         // Clicks beside the island and above the dock belong to what is underneath.
         let own = match kind {
             Kind::Island => Some(self.ui.island_rect()),
+            Kind::Ring => Some(Rect(0., 0., 0., 0.)),
             Kind::Dock if hidden < 0.5 => Some(Rect(side as f32, top as f32, gw as f32, (gh + below) as f32)),
             _ => None,
         };
@@ -1374,6 +1559,28 @@ impl Shell {
     }
 
     fn key(&mut self, e: KeyEvent) {
+        if let Some((_, text, fresh)) = self.ui.naming.as_mut().filter(|_| self.ui.open.contains(&Kind::Name)) {
+            match e.keysym {
+                Keysym::Escape => {
+                    self.ui.naming = None;
+                    return self.close();
+                }
+                Keysym::Return | Keysym::KP_Enter => return self.close(),
+                Keysym::BackSpace if !*fresh => drop(text.pop()),
+                Keysym::BackSpace => text.clear(),
+                _ => {
+                    let Some(t) = e.utf8.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) else { return };
+                    if *fresh {
+                        text.clear();
+                    }
+                    if text.len() < 200 {
+                        *text += &t;
+                    }
+                }
+            }
+            *fresh = false;
+            return self.dirty(&[Kind::Name]);
+        }
         if e.keysym == Keysym::Escape && (self.ui.query.is_empty() || !self.ui.open.contains(&Kind::Start)) {
             return self.close();
         }
@@ -1436,13 +1643,21 @@ fn opening(p: &std::path::Path) -> Act {
     Act::Open(if p.is_dir() { vec!["fable-files".into(), path] } else { vec!["gio".into(), "open".into(), path] })
 }
 
+/// A message of the desktop.
+fn tell(title: &str, body: String) -> Msg {
+    Msg::Note(Note { id: 0, app: "Desktop".into(), icon: "fable-files".into(), title: title.into(), body, actions: vec![], keep: false, time: String::new() })
+}
+
 /// The right-click menu of the desktop.
 fn desktop() -> Vec<(String, Act)> {
     [
+        ("New Folder", Act::New("folder")),
+        ("New Text Document", Act::New("text")),
+        ("New Sticky Note", Act::Run("exec fable-notes --stickies")),
+        ("", Act::Nothing),
         ("Open Files", Act::Run("exec fable-files")),
         ("Open Desktop Folder", Act::Run(r#"exec fable-files "$(xdg-user-dir DESKTOP)""#)),
         ("Open Trident", Act::Run("exec trident")),
-        ("New Sticky Note", Act::Run("exec fable-notes --stickies")),
         ("", Act::Nothing),
         ("Change Wallpaper…", Act::Run("exec fable-settings appearance")),
         ("Display Settings…", Act::Run("exec fable-settings display")),
@@ -1497,12 +1712,19 @@ impl PointerHandler for Shell {
                         self.settle(i);
                         continue;
                     }
-                    if let Some((path, from)) = self.held.take() {
-                        if (pos.0 - from.0).hypot(pos.1 - from.1) > 8. {
-                            self.lift(i, path);
-                        } else {
-                            self.held = Some((path, from));
+                    if let Some(r) = &mut self.ui.ring {
+                        r.mouse = at;
+                        // Past the ring it is an ordinary drag.
+                        if r.over(self.ui.screen) == Over::Outside
+                            && let Some(r) = self.close_ring()
+                        {
+                            self.lift(i, r.file);
                         }
+                        self.dirty(&[Kind::Ring]);
+                        continue;
+                    }
+                    if let Some((path, ..)) = self.held.take_if(|h| (pos.0 - h.1.0).hypot(pos.1 - h.1.1) > 8.) {
+                        self.lift(i, path);
                     }
                     let p = &mut self.panels[i];
                     let hover = |q: Option<(f32, f32)>| q.and_then(|q| p.hits.iter().position(|h| h.0.has(q)));
@@ -1519,6 +1741,9 @@ impl PointerHandler for Shell {
                     }
                 }
                 PointerEventKind::Leave { .. } => {
+                    if self.ui.ring.is_some() {
+                        self.close_ring();
+                    }
                     let p = &mut self.panels[i];
                     p.ptr = None;
                     p.dirty = true;
@@ -1533,7 +1758,14 @@ impl PointerHandler for Shell {
                         self.dirty(&[Kind::Desk]);
                     }
                     if let (0x110, Some(Act::File(p))) = (button, &hit) {
-                        self.held = Some((p.clone(), pos));
+                        let (now, p) = (Instant::now(), p.clone());
+                        self.held = Some((p.clone(), pos, now));
+                        let _ = self.handle.insert_source(Timer::from_duration(HOLD), move |_, _, sh| {
+                            if sh.held.as_ref().is_some_and(|h| h.2 == now) {
+                                sh.open_ring(p.clone(), at);
+                            }
+                            TimeoutAction::Drop
+                        });
                     }
                     match (button, hit) {
                         _ if kind == Kind::Outside => self.close(),
@@ -1556,6 +1788,11 @@ impl PointerHandler for Shell {
                 PointerEventKind::Release { .. } => {
                     self.drag = None;
                     self.held = None;
+                    if let Some(r) = self.ui.ring.is_some().then(|| self.close_ring()).flatten()
+                        && let Over::Part(n) = r.over(self.ui.screen)
+                    {
+                        self.convert(r.file, r.formats[n]);
+                    }
                     if self.carry.take().is_some() {
                         // As it is on the screen, not beside it.
                         let r = self.ui.widget_rect(kind);

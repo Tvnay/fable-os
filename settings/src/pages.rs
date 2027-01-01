@@ -26,7 +26,7 @@ const FIND: [(&str, &str, &str); 50] = [
     ("battery", "Power mode", "saver balanced plus ultra performance speed"), ("battery", "Lock the screen", "timeout idle minutes password"), ("battery", "Battery health", "capacity charge"),
     ("input", "Keyboard layout", "language typing"), ("input", "Key repeat", "delay speed typing"), ("input", "Touchpad", "tap click scrolling gestures"), ("input", "Mouse", "pointer speed left handed scrolling"),
     ("access", "Screen reader", "blind read aloud speak voice orca"), ("access", "Reading speed", "voice slow fast"), ("access", "Zoom", "magnify bigger"),
-    ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video"),
+    ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video documents word docx excel xlsx spreadsheet powerpoint presentation office"),
     ("users", "Password", "account change login"), ("users", "Add an account", "person family user"),
     ("datetime", "Time zone", "clock city region"), ("datetime", "Set the time by itself", "clock internet automatic"), ("datetime", "Language", "locale region format translate"),
     ("updates", "Check for updates", "upgrade new version packages undo go back"),
@@ -278,7 +278,8 @@ impl Sys {
 
             "app" => {
                 let c = CLASSES.iter().find(|c| c.0 == x).ok_or("Unknown kind of file")?;
-                let app = openers(c.1[0]).into_iter().nth(pick).ok_or("The app is gone")?;
+                let app = offered(c.1[0], &installed()).into_iter().nth(pick).ok_or("The app is gone")?;
+                if app.is_empty() { return Ok(String::new()) }
                 for kind in c.1 { run(&["gio", "mime", kind, &app])?; }
                 Ok(String::new())
             }
@@ -398,11 +399,14 @@ const DOCK: (f32, f32) = (30., 60.);
 const LOCKS: [(&str, &str); 6] = [("After 2 minutes", "2"), ("After 5 minutes", "5"), ("After 10 minutes", "10"), ("After 30 minutes", "30"), ("After 1 hour", "60"), ("Never", "0")];
 const SCALES: [(&str, &str); 5] = [("100%", "1"), ("125%", "1.25"), ("150%", "1.5"), ("175%", "1.75"), ("200%", "2")];
 const TURNS: [(&str, &str); 4] = [("Normal", "normal"), ("Turned right", "90"), ("Upside down", "180"), ("Turned left", "270")];
-/// The first kind decides which apps are offered; the choice counts for all of them.
-const CLASSES: [(&str, &[&str]); 8] = [
+/// The first kind decides which apps are offered first; the choice counts for all of them.
+const CLASSES: [(&str, &[&str]); 11] = [
     ("Web browser", &["x-scheme-handler/https", "x-scheme-handler/http", "text/html"]), ("Mail", &["x-scheme-handler/mailto"]), ("Files", &["inode/directory"]),
     ("Pictures", &["image/jpeg", "image/png", "image/webp", "image/gif"]), ("Video", &["video/mp4", "video/x-matroska", "video/webm", "video/quicktime"]),
     ("Music", &["audio/mpeg", "audio/flac", "audio/ogg", "audio/mp4"]), ("Text", &["text/plain"]), ("PDF", &["application/pdf"]),
+    ("Documents", &["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/msword", "application/vnd.oasis.opendocument.text", "application/rtf", "text/rtf"]),
+    ("Spreadsheets", &["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel", "application/vnd.oasis.opendocument.spreadsheet", "text/csv"]),
+    ("Presentations", &["application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/vnd.ms-powerpoint", "application/vnd.oasis.opendocument.presentation"]),
 ];
 
 fn wifi_page() -> Rows {
@@ -577,16 +581,41 @@ fn openers(kind: &str) -> Vec<String> {
     for w in get(&["gio", "mime", kind]).split_whitespace().filter(|w| w.ends_with(".desktop")) { if !l.iter().any(|x| x == w) { l.push(w.into()) } }
     l
 }
+/// The apps with a place in the menu, by name.
+fn installed() -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = vec![];
+    for f in data_dirs().iter().filter_map(|d| fs::read_dir(d.join("applications")).ok()).flatten().flatten() {
+        let id = f.file_name().to_string_lossy().into_owned();
+        if !id.ends_with(".desktop") || all.iter().any(|a| a.0 == id) { continue }
+        let name = fs::read_to_string(f.path()).ok().and_then(|t| shown_name(&t)).unwrap_or_default();
+        all.push((id, name));
+    }
+    // One that hides itself also hides the one with the same id further back.
+    all.retain(|a| !a.1.is_empty());
+    all.sort_by_cached_key(|a| a.1.to_lowercase());
+    all
+}
+fn shown_name(entry: &str) -> Option<String> {
+    let main: Vec<&str> = entry.split("\n[").next()?.lines().collect();
+    let hides = ["NoDisplay=true", "Hidden=true"].iter().any(|h| main.contains(h));
+    main.iter().find_map(|l| l.strip_prefix("Name=")).filter(|_| !hides && main.contains(&"Type=Application")).map(Into::into)
+}
+/// The apps for a kind of file: the one that opens it now, others made for it, then all the rest. "" stands first while none does.
+fn offered(kind: &str, installed: &[(String, String)]) -> Vec<String> {
+    let mut l = openers(kind);
+    if l.is_empty() { l.push(String::new()) }
+    l.extend(installed.iter().filter(|a| !l.contains(&a.0)).map(|a| a.0.clone()).collect::<Vec<_>>());
+    l
+}
 fn app_name(id: &str) -> String {
+    if id.is_empty() { return "Choose an app…".into() }
     let file = data_dirs().into_iter().map(|d| d.join("applications").join(id)).find(|p| p.is_file());
     let text = file.and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
     text.lines().find_map(|l| l.strip_prefix("Name=")).unwrap_or(id.trim_end_matches(".desktop")).into()
 }
 fn apps() -> Rows {
-    CLASSES.iter().map(|(name, kinds)| {
-        let l = openers(kinds[0]);
-        if l.is_empty() { info(name, "No app for this is installed") } else { choice(&format!("app|{name}"), name, "", l.iter().map(|a| app_name(a)), 0) }
-    }).collect()
+    let all = installed();
+    CLASSES.iter().map(|(name, kinds)| choice(&format!("app|{name}"), name, "", offered(kinds[0], &all).iter().map(|a| app_name(a)), 0)).collect()
 }
 
 /// Asks the servers on a thread of its own: this can take a while, and the other pages should not wait.
@@ -694,6 +723,13 @@ mod tests {
         let v: Vec<Value> = serde_json::from_str(r#"[{"name":"eDP-1","modes":[{"width":800,"height":600,"refresh":60.0,"current":false},{"width":1366,"height":768,"refresh":60.059,"current":true}]}]"#).unwrap();
         assert_eq!(modes(&v, "eDP-1"), [("1366 × 768, 60.06 Hz".into(), "1366x768@60.059Hz".into(), true), ("800 × 600, 60 Hz".into(), "800x600@60Hz".into(), false)]);
         assert!(modes(&v, "x").is_empty());
+    }
+    #[test] fn offers_every_app_that_shows_itself() {
+        let entry = |more: &str| format!("[Desktop Entry]\nType=Application\nName=Word\n{more}\n[Desktop Action new]\nName=New\nNoDisplay=true\n");
+        assert_eq!(shown_name(&entry("Exec=word %F")).as_deref(), Some("Word"));
+        assert_eq!(shown_name(&entry("NoDisplay=true")), None);
+        let all = [("a.desktop".to_string(), "A".to_string()), ("b.desktop".to_string(), "B".to_string())];
+        assert_eq!(offered("no/such-kind", &all), ["", "a.desktop", "b.desktop"]);
     }
     #[test] fn finds_settings() {
         for f in FIND { assert!(PAGES.iter().any(|p| p.0 == f.0), "{}", f.0) }

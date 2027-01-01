@@ -137,7 +137,8 @@ package_fable-store() {
 package_fable-files() {
     pkgdesc='File manager of Fable OS'
     license=(GPL-3.0-only)
-    depends=("fable-art=$pkgver" "fable-terminal=$pkgver" glib2 shared-mime-info libarchive udisks2 util-linux wl-clipboard fontconfig libgcc glibc)
+    depends=("fable-art=$pkgver" "fable-terminal=$pkgver" glib2 shared-mime-info libarchive ffmpeg poppler librsvg udisks2 util-linux wl-clipboard fontconfig libgcc glibc)
+    optdepends=('wordcraft: convert documents' 'libreoffice-fresh: convert documents, tables and slides')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-files" "$pkgdir/usr/bin/fable-files"
     install -Dm644 "$_src/files/fable-files.desktop" "$pkgdir/usr/share/applications/fable-files.desktop"
     install -Dm644 "$_src/files/ui/files.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-files.svg"

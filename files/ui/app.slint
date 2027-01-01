@@ -2,6 +2,7 @@ import { LineEdit, ListView, Palette } from "std-widgets.slint";
 
 export struct Row { icon: image, name: string, stem: string, ending: string, size: string, date: string, dir: bool, picked: bool, faded: bool, label: int }
 export struct Place { name: string, icon: image, drive: bool, mounted: bool, eject: bool, here: bool }
+export struct Slice { name: string, path: string, x: length, y: length }
 export struct Side { rows: [Row], tabs: [string], tab: int, crumbs: [string], sort: int, down: bool, foot: string, empty: string }
 
 export global C {
@@ -58,12 +59,14 @@ component Entry inherits Rectangle {
     in property <bool> wide;
     in property <bool> under;                    // the mouse is over the part beside the name
     in property <data-transfer> data;
+    in property <bool> ringing;
     callback press(bool, bool, bool, Point);
+    callback move(Point);
+    callback done();
     callback click(bool, bool);
     callback open();
     callback take(bool);
     callback carry();
-    measure := Text { visible: false; text: root.wide ? root.it.stem : root.it.name; font-size: 12px; }
     border-radius: grid ? 9px : 0px;
     background: drop.has-drag ? #0a6fe0 : it.picked ? C.accent : t.has-hover || under ? #ffffff1a : odd && !grid ? #ffffff0a : transparent;
     border-width: current ? 1px : 0px; border-color: C.accent.brighter(0.6);
@@ -87,15 +90,17 @@ component Entry inherits Rectangle {
         enabled: root.it.dir;
         can-drop(e) => { e.proposed-action }
         dropped(e) => { root.take(e.proposed-action == DragAction.copy); e.proposed-action }
-        // Only the icon and the name are dragged; the rest of the line belongs to the list, which selects.
+        // The whole line is dragged. A rectangle begins on empty ground: beside an icon, or below the list.
         DragArea {
-            x: root.grid ? 14px : 0px; width: root.grid ? parent.width - 28px : min(parent.width - (root.wide ? 264px : 198px), measure.preferred-width + (root.it.label > 0 ? 58px : 41px)); height: 100%;
-            enabled: root.it.name != ".."; data: root.data; allow-copy: true; allow-move: true;
+            x: root.grid ? 14px : 0px; width: parent.width - 2 * self.x; height: 100%;
+            enabled: root.it.name != ".." && !root.ringing; data: root.data; allow-copy: true; allow-move: true;
             changed dragging => { if self.dragging { root.carry(); } }
             t := TouchArea {
                 pointer-event(e) => {
                     if e.kind == PointerEventKind.down { root.press(e.modifiers.control, e.modifiers.shift, e.button == PointerEventButton.right, { x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); }
                     if e.kind == PointerEventKind.up && e.button == PointerEventButton.left { root.click(e.modifiers.control, e.modifiers.shift); }
+                    if e.kind == PointerEventKind.move && self.pressed { root.move({ x: self.absolute-position.x + self.mouse-x, y: self.absolute-position.y + self.mouse-y }); }
+                    if e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel { root.done(); }
                 }
                 double-clicked => { root.open(); }
             }
@@ -119,6 +124,7 @@ component Pane inherits Rectangle {
     in property <int> current;
     in property <bool> grid;
     in property <data-transfer> data;
+    in property <bool> ringing;
     out property <int> cols: grid ? max(1, floor(list.width / 104px)) : 1;
     property <bool> wide: self.width > 420px;
     callback to-tab(int);
@@ -127,6 +133,8 @@ component Pane inherits Rectangle {
     callback crumb(int);
     callback sort(int);
     callback press(int, bool, bool, bool, Point);
+    callback move(Point);
+    callback done();
     callback click(int, bool, bool);
     callback open(int);
     callback take(int, bool);
@@ -213,16 +221,18 @@ component Pane inherits Rectangle {
                 }
                 list := ListView {
                     property <length> line: root.grid ? 100px : 21px;
-                    width: 100%; height: min(parent.height, ceil(root.side.rows.length / root.cols) * (root.grid ? 100px : 21px)); y: 0;
+                    width: 100%; height: min(parent.height - 24px, ceil(root.side.rows.length / root.cols) * (root.grid ? 100px : 21px)); y: 0;
                     for line in ceil(root.side.rows.length / root.cols): Rectangle {
                         height: root.grid ? 100px : 21px;
                         for c in root.cols: Rectangle {
                             property <int> i: line * root.cols + c;
                             x: root.grid ? c * 104px + 4px : 0px; width: root.grid ? 100px : parent.width; height: root.grid ? 96px : 21px;
                             if i < root.side.rows.length: Entry {
-                                width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data;
+                                width: 100%; height: 100%; it: root.side.rows[i]; grid: root.grid; current: i == root.current; odd: mod(i, 2) == 1; wide: root.wide; data: root.data; ringing: root.ringing;
                                 under: hand.has-hover && !root.banding && i == root.under(root.to);
                                 press(c, s, r, p) => { root.press(i, c, s, r, p); }
+                                move(p) => { root.move(p); }
+                                done => { root.done(); }
                                 click(c, s) => { root.click(i, c, s); }
                                 open => { root.open(i); }
                                 take(copy) => { root.take(i, copy); }
@@ -275,6 +285,15 @@ export component App inherits Window {
     in property <bool> archive;
     in property <bool> can-undo;
     in property <[string]> apps;
+    in property <[Slice]> slices;                 // what the selected files can become
+    property <bool> waiting;                      // for the held file to become the ring
+    property <bool> ringing;
+    property <Point> pressed;
+    property <Point> mouse;
+    property <Point> middle: { x: clamp(pressed.x, 132px, root.width - 132px), y: clamp(pressed.y, 132px, root.height - 132px) };
+    property <image> lifted;
+    // Near the edge of the window the ring opens beside the mouse; nothing is chosen before that has moved.
+    property <int> hot: abs(mouse.x - pressed.x) + abs(mouse.y - pressed.y) < 14px ? -1 : root.over(mouse.x - middle.x, mouse.y - middle.y);
     in property <[image]> dots;
     in property <string> ask;
     in property <string> ask-text;
@@ -300,6 +319,8 @@ export component App inherits Window {
     callback filter(string);
     callback run(string);
     callback open-with(int);
+    pure callback over(length, length) -> int;    // -1 is the hole of the ring, -2 is outside
+    callback convert(int);
     callback label(int);
     callback answer(int, string);
 
@@ -310,12 +331,14 @@ export component App inherits Window {
     public function clear-filter() { search.text = ""; }
     public function ask-focus(text: string) { if root.ask-field { field.text = text; field.focus(); field.select-all(); } else { keys.focus(); } }
 
+    Timer { interval: 450ms; running: root.waiting; triggered => { root.waiting = false; root.ringing = root.slices.length > 0; } }
     forward-focus: keys;
     menu := ContextMenuArea {
         enabled: false;
         Menu {
             MenuItem { title: "Open"; enabled: root.count > 0; activated => { root.act("open"); } }
             Menu { title: "Open With"; enabled: root.apps.length > 0; for a[i] in root.apps: MenuItem { title: a; activated => { root.open-with(i); } } }
+            Menu { title: "Convert To"; enabled: root.slices.length > 0; for s[i] in root.slices: MenuItem { title: s.name; activated => { root.convert(i); } } }
             MenuItem { title: "Open Terminal Here"; activated => { root.act("terminal"); } }
             MenuSeparator {}
             MenuItem { title: "Cut"; enabled: root.count > 0; activated => { root.act("cut"); } }
@@ -400,11 +423,19 @@ export component App inherits Window {
                         }
                     }
                     l := Pane {
-                        horizontal-stretch: 1; preferred-width: 200px; side: root.side; current: root.current; grid: root.grid; data: root.data;
+                        horizontal-stretch: 1; preferred-width: 200px; side: root.side; current: root.current; grid: root.grid; data: root.data; ringing: root.ringing;
                         visible: true;
                         to-tab(i) => { root.tab(i); } add-tab => { root.tab(-1); } close-tab(i) => { root.close-tab(i); } crumb(i) => { root.crumb(i); } sort(k) => { root.sort(k); }
-                        press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right && root.pick == "" { menu.show(p); } }
-                        click(i, c, s) => { root.click(i, c, s); } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); } carry => { root.carry(); }
+                        press(i, c, s, right, p) => { keys.focus(); root.press(i, c, s); if right && root.pick == "" { menu.show(p); }
+                            root.pressed = p; root.mouse = p; root.waiting = i >= 0 && !right && !c && !s; if root.waiting { root.lifted = root.side.rows[i].icon; } }
+                        move(p) => {
+                            root.mouse = p;
+                            if root.waiting && abs(p.x - root.pressed.x) + abs(p.y - root.pressed.y) > 4px { root.waiting = false; }
+                            // Past the ring it is an ordinary drag.
+                            if root.ringing && root.hot == -2 { root.ringing = false; root.carry(); }
+                        }
+                        done => { root.waiting = false; root.ringing = false; }
+                        click(i, c, s) => { if !root.ringing { root.click(i, c, s); } else if root.hot >= 0 { root.convert(root.hot); } } open(i) => { root.open(i); } take(i, copy) => { root.take(i, copy); } carry => { root.carry(); }
                         band(a, b, c, d, more) => { root.band(a, b, c, d, more); }
                     }
                 }
@@ -452,6 +483,26 @@ export component App inherits Window {
                     }
                 }
             }
+        }
+    }
+    if root.ringing: ring := Rectangle {
+        property <float> grown: 0.75;
+        animate grown { duration: 140ms; easing: ease-out; }
+        init => { self.grown = 1; }
+        opacity: (self.grown - 0.75) * 4;
+        for s[i] in root.slices: Path {
+            x: root.middle.x - self.width / 2; y: root.middle.y - self.height / 2; width: 248px * ring.grown; height: self.width;
+            viewbox-width: 248; viewbox-height: 248; commands: s.path; fill: i == root.hot ? C.accent : #2e2e34f4;
+            accessible-role: button; accessible-label: "Convert to " + s.name;
+        }
+        for s[i] in root.slices: Label {
+            x: root.middle.x - 124px + s.x - 30px; y: root.middle.y - 124px + s.y - 10px; width: 60px; height: 20px;
+            text: s.name; horizontal-alignment: center; font-size: i == root.hot ? 14px : 12.5px; font-weight: 700;
+        }
+        Rectangle {
+            x: root.mouse.x - 28px; y: root.mouse.y - 32px; width: 56px; height: 56px;
+            Image { width: 100%; height: 100%; source: root.lifted; image-fit: contain; }
+            if root.count > 1: Rectangle { x: 38px; y: -4px; width: 22px; height: 22px; border-radius: 11px; background: C.accent; Label { width: 100%; height: 100%; text: root.count; horizontal-alignment: center; font-weight: 700; } }
         }
     }
     Rectangle {

@@ -14,7 +14,11 @@ A file manager in Rust with tabs, places, labels and undo.
 | Ctrl+C, X, V, Z | Copy, cut, paste, undo the last move or rename |
 | Ctrl+T, W, H, F, L | New tab, close tab, hidden files, filter, command line |
 
-Drag files by their icon or name onto a folder or a place in the sidebar to move them; hold Ctrl to copy. They can also go to the desktop, to another window of Files or into any program that takes files, and files dragged from there can be dropped here. Drag from anywhere else to draw the rectangle. Right click, **Move to…** asks for the folder. The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
+Drag files onto a folder or a place in the sidebar to move them; hold Ctrl to copy. They can also go to the desktop, to another window of Files or into any program that takes files, and files dragged from there can be dropped here. Drag from empty ground, such as the strip below the list, to draw the rectangle. Right click, **Move to…** asks for the folder.
+
+Hold a file still for half a second and a ring opens around it with everything it can become. Move onto a part and let go: the new file appears beside the old one, which stays as it is. Let go in the middle to change nothing, or move past the ring to drag the file as usual. **Convert To** in the right-click menu does the same. Documents need WordCraft (from Fable Store) or LibreOffice; pictures, films, music, archives and PDFs work without either.
+
+The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
 
 ## How it looks after your files
 
@@ -32,4 +36,4 @@ prints each chosen path followed by a zero byte. Without a choice it prints noth
 
 ## Not there yet
 
-Previews of pictures, phones, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.
+Converting iPhone photos (HEIC) and PDFs to documents, previews of pictures, phones, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.

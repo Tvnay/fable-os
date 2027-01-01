@@ -120,6 +120,8 @@ component Line inherits Rectangle {
                 if root.it.kind == 3: ComboBox {
                     width: 250px; model: root.it.choices; current-index: root.it.pick; accessible-label: root.it.title;
                     property <int> now: root.pick; changed now => { self.current-index = self.now; }
+                    // The chosen app moves to the top of its list: the same place, another line.
+                    property <[string]> list: root.it.choices; changed list => { self.current-index = root.pick; }
                     selected => { root.change(self.current-index); }
                 }
                 if root.it.kind == 4 && root.it.second != "": Btn { text: root.it.second; enabled: !root.busy; clicked => { root.press(1); } }

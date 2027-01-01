@@ -56,7 +56,7 @@ pub fn free(want: &Path) -> PathBuf {
 }
 
 /// Renames only if nothing has the new name, checked by the kernel in the same step.
-fn rename_free(from: &Path, to: &Path) -> io::Result<()> {
+pub fn rename_free(from: &Path, to: &Path) -> io::Result<()> {
     if unsafe { libc::renameat2(libc::AT_FDCWD, c(from).as_ptr(), libc::AT_FDCWD, c(to).as_ptr(), libc::RENAME_NOREPLACE) } == 0 { return Ok(()) }
     let e = io::Error::last_os_error();
     // Some drives (FUSE, network) do not know the flag.
@@ -68,8 +68,9 @@ fn rename_free(from: &Path, to: &Path) -> io::Result<()> {
 fn erase(p: &Path) -> io::Result<()> { if p.symlink_metadata()?.is_dir() { fs::remove_dir_all(p) } else { fs::remove_file(p) } }
 
 /// Runs a helper to its end, or stops it when the person cancels.
-fn run(cmd: &mut Command, stop: &AtomicBool, mut tick: impl FnMut()) -> Res {
-    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
+fn run(cmd: &mut Command, stop: &AtomicBool, tick: impl FnMut()) -> Res { feed(cmd, Stdio::null(), stop, tick) }
+pub fn feed(cmd: &mut Command, input: Stdio, stop: &AtomicBool, mut tick: impl FnMut()) -> Res {
+    let mut child = cmd.stdin(input).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
     let mut pipe = child.stderr.take().unwrap();
     let said = std::thread::spawn(move || { let mut v = vec![]; let _ = pipe.read_to_end(&mut v); String::from_utf8_lossy(&v).into_owned() });
     loop {

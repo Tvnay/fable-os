@@ -1,8 +1,9 @@
 //! What each panel looks like and what can be clicked in it. No Wayland in here.
 use crate::{
     apps::{App, Apps, Offer},
+    convert::{EDGE, Over, over, part},
     draw::{Art, At, Look, Painter, Rect, Scene, Wave},
-    ops::{Item, icons_of},
+    ops::{Item, decode, icons_of},
     sys::{Media, Mode, Note, Now, Sound, Status, Weather},
 };
 use std::{
@@ -57,6 +58,10 @@ pub enum Kind {
     /// The list of notifications.
     News,
     Menu,
+    /// Around a held file: what it can become.
+    Ring,
+    /// The field for the name of a file on the desktop.
+    Name,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -77,6 +82,12 @@ pub enum Act {
     Pin(bool, String),
     /// Something on the desktop: a click selects it, a second one opens it.
     File(PathBuf),
+    /// Makes a "folder" or a "text" on the desktop.
+    New(&'static str),
+    Rename(PathBuf),
+    /// Lists what a file can become, and makes one of these.
+    Formats(PathBuf),
+    Convert(PathBuf, &'static str),
     Open(Vec<String>),
     CloseApp(String),
     Run(&'static str),
@@ -185,6 +196,11 @@ pub struct Ui {
     pub wins: Vec<Win>,
     /// The files on the desktop, the selected one, and the folder that a drag is over.
     pub desk: Vec<Item>,
+    /// Where they lie. A place in the right or lower half is counted from that edge and negative, so it survives another screen.
+    pub spots: Vec<(String, (f32, f32))>,
+    pub ring: Option<Ring>,
+    /// The file that gets a new name, that name without its ending, and whether typing replaces it.
+    pub naming: Option<(PathBuf, String, bool)>,
     pub picked: Option<PathBuf>,
     pub onto: Option<PathBuf>,
     /// Icons for file endings.
@@ -219,6 +235,26 @@ pub struct Ui {
     pub started: Instant,
     /// Wallpaper brightness, 32 by 18 samples.
     pub light: Vec<f32>,
+}
+
+/// A held file with its possible conversions around it, in places of the screen.
+pub struct Ring {
+    pub file: PathBuf,
+    pub formats: Vec<&'static str>,
+    pub from: (f32, f32),
+    pub mouse: (f32, f32),
+}
+impl Ring {
+    /// Its middle: near the edge of the screen it opens beside the mouse.
+    pub fn middle(&self, (w, h): (f32, f32)) -> (f32, f32) {
+        let r = EDGE + 8.;
+        (self.from.0.clamp(r, w - r), self.from.1.clamp(r, h - r))
+    }
+    /// Nothing is chosen before the mouse has moved.
+    pub fn over(&self, screen: (f32, f32)) -> Over {
+        let (m, c) = (self.mouse, self.middle(screen));
+        if (m.0 - self.from.0).hypot(m.1 - self.from.1) < 12. { Over::Middle } else { over((m.0 - c.0, m.1 - c.1), self.formats.len()) }
+    }
 }
 
 pub struct Tile {
@@ -281,8 +317,43 @@ impl Ui {
         let (x, y) = self.places.iter().find(|p| p.0 == kind).map_or((x, y), |p| p.1);
         Rect(x.min(w - ww).max(0.), y.min(h - u).max(BAR), ww, u)
     }
-    pub fn desk_grid(&self) -> (usize, usize) {
-        grid(self.desk.len(), (self.screen.0 * 0.6, self.screen.1 - BAR - self.slab().1 - 24.))
+    /// The files on the desktop that have a place, and that place.
+    pub fn desk_places(&self) -> Vec<(&Item, Rect)> {
+        let at = |v: f32, room: f32, least: f32, size: f32| if v < 0. { room + v } else { v }.min(room - size).max(least);
+        let (w, h) = self.screen;
+        self.desk.iter().filter_map(|f| self.spots.iter().find(|s| s.0 == f.name).map(|s| (f, Rect(at(s.1.0, w, 0., DESK.0), at(s.1.1, h, BAR, DESK.1), DESK.0, DESK.1)))).collect()
+    }
+    /// The smallest part of the screen that has all of them.
+    pub fn desk_box(&self) -> Rect {
+        let all = self.desk_places();
+        let edge = |of: fn(&Rect) -> f32| all.iter().map(move |p| of(&p.1));
+        let (x, y) = (edge(|r| r.0).fold(f32::MAX, f32::min).floor(), edge(|r| r.1).fold(f32::MAX, f32::min).floor());
+        let (right, low) = (edge(|r| r.0 + r.2).fold(0., f32::max), edge(|r| r.1 + r.3).fold(0., f32::max));
+        if all.is_empty() { Rect(0., 0., 1., 1.) } else { Rect(x, y, right - x, low - y) }
+    }
+    /// Gives a file a place: the free one nearest to `want`, or else the next in the columns from the right. False when all is full.
+    pub fn put(&mut self, name: &str, want: Option<(f32, f32)>) -> bool {
+        self.spots.retain(|s| s.0 != name);
+        let (w, h) = self.screen;
+        let dock = self.slab();
+        let mut taken: Vec<Rect> = self.desk_places().into_iter().map(|p| p.1).collect();
+        taken.push(Rect((w - dock.0) / 2., h - dock.1 - DOCK_GAP, dock.0, dock.1));
+        if crate::apps::setting("widgets") != "off" {
+            taken.extend(WIDGETS.map(|k| self.widget_rect(k)));
+        }
+        let Some(at) = spot(want, &taken, (w, h), h - BAR - dock.1 - 24.) else { return false };
+        let far = |v: f32, room: f32, size: f32| if v + size / 2. > room / 2. { v - room } else { v };
+        self.spots.push((name.into(), (far(at.0, w, DESK.0), far(at.1, h, DESK.1))));
+        true
+    }
+    /// The places as lines like "-110 34 My%20file.txt".
+    pub fn read_spots(text: &str) -> Vec<(String, (f32, f32))> {
+        let one = |l: &str| {
+            let mut w = l.splitn(3, ' ');
+            let (x, y) = (w.next()?.parse::<f32>().ok()?, w.next()?.parse::<f32>().ok()?);
+            (x.is_finite() && y.is_finite()).then_some((decode(w.next()?).to_string_lossy().into_owned(), (x, y)))
+        };
+        text.lines().filter_map(one).collect()
     }
     /// The places as lines like "Clock 12 40".
     pub fn read_places(text: &str) -> Vec<(Kind, (f32, f32))> {
@@ -319,7 +390,7 @@ impl Ui {
         let mut s = Scene::default();
         match kind {
             Kind::Wallpaper => self.wallpaper(&mut s, size),
-            Kind::Desk => self.desk(&mut s, size),
+            Kind::Desk => self.desk(&mut s),
             Kind::Clock => clock(&mut s, size),
             Kind::Calendar => self.calendar(&mut s, size),
             Kind::Weather => self.weather(&mut s, size),
@@ -331,6 +402,8 @@ impl Ui {
             Kind::Centre => self.centre(&mut s, ptr),
             Kind::News => self.news(&mut s, size, ptr),
             Kind::Menu => self.popup(&mut s, ptr),
+            Kind::Ring => self.ring(&mut s),
+            Kind::Name => self.name(&mut s, size),
         }
         s
     }
@@ -349,27 +422,59 @@ impl Ui {
         Some(Art { path, look, x, y, size, alpha: 1. })
     }
 
-    fn desk(&mut self, s: &mut Scene<Act>, (w, _): (f32, f32)) {
+    fn desk(&mut self, s: &mut Scene<Act>) {
         s.halo = Some(("#000000", 0.45));
-        let (rows, cols) = self.desk_grid();
-        let room = rows * cols;
-        let more = self.desk.len() > room;
-        for (i, f) in self.desk.clone().iter().take(room).enumerate() {
-            let r = Rect(w - (i / rows + 1) as f32 * DESK.0, (i % rows) as f32 * DESK.1, DESK.0, DESK.1);
+        let (from, all) = (self.desk_box(), self.desk_places().into_iter().map(|(f, r)| (f.clone(), r)).collect::<Vec<_>>());
+        let more = self.desk.len() - all.len();
+        for (i, (f, r)) in all.iter().enumerate() {
+            let r = Rect(r.0 - from.0, r.1 - from.1, r.2, r.3);
             let mid = r.0 + DESK.0 / 2.;
-            if more && i + 1 == room {
-                s.text(At::Middle, mid, r.1 + 50., 13., 600, "#ffffff", 1., &format!("{} more…", self.desk.len() - i));
+            if more > 0 && i + 1 == all.len() {
+                s.text(At::Middle, mid, r.1 + 50., 13., 600, "#ffffff", 1., &format!("{} more…", more + 1));
                 s.hit(r, Act::Open(vec!["fable-files".into(), f.path.parent().unwrap_or(&f.path).to_string_lossy().into()]));
                 continue;
             }
             if [&self.picked, &self.onto].contains(&&Some(f.path.clone())) {
                 s.rect(Rect(r.0 + 5., r.1 + 1., DESK.0 - 10., DESK.1 - 4.), 12., &self.accent, 0.5);
             }
-            s.art.extend(self.file_art(f, mid - 27., r.1 + 6., 54.));
+            let held = self.ring.as_ref().is_some_and(|h| h.file == f.path);
+            s.art.extend(self.file_art(f, mid - 27., r.1 + 6., 54.).map(|a| Art { alpha: if held { 0.35 } else { 1. }, ..a }));
             let name = self.paint.fit(&f.name, 12., 500, DESK.0 - 14.);
             s.text(At::Middle, mid, r.1 + 77., 12., 500, "#ffffff", 1., &name);
             s.hit(r, Act::File(f.path.clone()));
         }
+    }
+
+    fn ring(&mut self, s: &mut Scene<Act>) {
+        let Some(r) = &self.ring else { return };
+        let (hot, middle, n) = (r.over(self.screen), r.middle(self.screen), r.formats.len());
+        for (i, f) in r.formats.iter().enumerate() {
+            let (path, (x, y)) = part(i, n);
+            let on = hot == Over::Part(i);
+            let _ = write!(s.svg, r##"<path d="{path}" fill="{}" fill-opacity="{}"/>"##, if on { &self.accent } else { "#17181d" }, if on { 0.95 } else { 0.55 });
+            s.text(At::Middle, x, y + 4.7, if on { 14.5 } else { 13. }, 700, "#ffffff", 1., &f.to_uppercase());
+        }
+        let (x, y) = (r.mouse.0 - middle.0 + EDGE - 27., r.mouse.1 - middle.1 + EDGE - 31.);
+        if let Some(f) = self.desk.iter().find(|f| f.path == r.file).cloned() {
+            s.art.extend(self.file_art(&f, x, y, 54.));
+        }
+    }
+
+    fn name(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
+        let Some((_, text, fresh)) = self.naming.clone() else { return };
+        s.rect(Rect(0., 0., w, h), 12., "#17181d", 0.55);
+        // The end stays in sight while typing.
+        let mut shown = text.as_str();
+        while self.paint.width(shown, 13., 500) > w - 26. {
+            shown = &shown[shown.chars().next().map_or(0, char::len_utf8)..];
+        }
+        let wide = self.paint.width(shown, 13., 500);
+        if fresh {
+            s.rect(Rect(w / 2. - wide / 2. - 3., 7., wide + 6., h - 14.), 4., &self.accent, 0.95);
+        } else {
+            s.rect(Rect(w / 2. + wide / 2. + 1.5, 8., 1.5, h - 16.), 0.7, GOLD, 1.);
+        }
+        s.text(At::Middle, w / 2., h / 2. + 4.6, 13., 500, "#ffffff", 1., shown);
     }
 
     fn calendar(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32)) {
@@ -1077,10 +1182,24 @@ impl Ui {
     }
 }
 
-/// Rows and columns for so many files on the desktop; they fill it from the top down.
-fn grid(n: usize, room: (f32, f32)) -> (usize, usize) {
-    let rows = (room.1 / DESK.1).max(1.) as usize;
-    (rows.min(n), n.div_ceil(rows).min((room.0 / DESK.0).max(1.) as usize))
+/// A free place for a file: the one nearest to `want`, or the first in columns of `deep` from the top right.
+fn spot(want: Option<(f32, f32)>, taken: &[Rect], (w, h): (f32, f32), deep: f32) -> Option<(f32, f32)> {
+    // Names seldom fill the whole width, so neighbours may come a little closer.
+    let free = |p: &(f32, f32)| {
+        let me = Rect(p.0 + 5., p.1 + 4., DESK.0 - 10., DESK.1 - 8.);
+        !taken.iter().any(|t| t.meets(me))
+    };
+    let Some((x, y)) = want else {
+        let (cols, rows) = (((w - 6.) / DESK.0) as usize, (deep / DESK.1).max(1.) as usize);
+        return (0..cols * rows).map(|i| (w - 6. - (i / rows + 1) as f32 * DESK.0, BAR + 8. + (i % rows) as f32 * DESK.1)).find(free);
+    };
+    let (x, y) = (x.min(w - DESK.0).max(0.), y.min(h - DESK.1).max(BAR));
+    if free(&(x, y)) {
+        return Some((x, y));
+    }
+    let far = |p: &(f32, f32)| (p.0 - x).powi(2) + (p.1 - y).powi(2);
+    let steps = |from: f32, to: f32| (0..=((to - from) / 8.).max(0.) as usize).map(move |i| from + i as f32 * 8.);
+    steps(BAR, h - DESK.1).flat_map(|y| steps(0., w - DESK.0).map(move |x| (x, y))).filter(free).min_by(|a, b| far(a).total_cmp(&far(b)))
 }
 
 fn buttons(n: &Note) -> impl Iterator<Item = &(String, String)> {
@@ -1133,15 +1252,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn files_fill_the_desktop() {
-        let on = |n| grid(n, (819., 640.));
-        assert_eq!([0, 1, 7, 8, 500].map(on), [(0, 0), (1, 1), (7, 1), (7, 2), (7, 7)]);
-        assert_eq!(grid(3, (10., 10.)), (1, 1), "a tiny screen");
+    fn files_find_a_place() {
+        let (screen, deep) = ((1366., 768.), 640.);
+        let widget = Rect(1200., 0., 160., 200.);
+        let mut taken = vec![widget];
+        for _ in 0..70 {
+            let Some(p) = spot(None, &taken, screen, deep) else { break };
+            assert!(!taken.iter().any(|t| t.meets(Rect(p.0 + 5., p.1 + 4., DESK.0 - 10., DESK.1 - 8.))));
+            taken.push(Rect(p.0, p.1, DESK.0, DESK.1));
+        }
+        assert_eq!(spot(None, &[], screen, deep), Some((1256., BAR + 8.)), "the first is at the top right");
+        assert_eq!(spot(Some((300., 300.)), &taken[..1], screen, deep), Some((300., 300.)), "just where it was let go");
+        assert_eq!(spot(Some((-50., 9999.)), &[], screen, deep), Some((0., 768. - DESK.1)), "but on the screen");
+        let beside = spot(Some((310., 300.)), &[Rect(300., 300., DESK.0, DESK.1)], screen, deep).unwrap();
+        assert!((beside.0 - 310.).hypot(beside.1 - 300.) < 110. && beside != (310., 300.), "{beside:?}");
+        assert_eq!(spot(None, &[Rect(0., 0., 1366., 768.)], screen, deep), None);
     }
     #[test]
     fn counts_and_places() {
         assert_eq!([59, 61, 3723].map(|s| count(Duration::from_secs(s))), ["0:59", "1:01", "1:02:03"]);
         let p = Ui::read_places("Clock 12 40\nDock 1 1\nWeather nan 3\nCalendar 5.5 7\njunk");
         assert!(p == [(Kind::Clock, (12., 40.)), (Kind::Calendar, (5.5, 7.))]);
+        assert_eq!(Ui::read_spots("-110 34 My%20file.txt\n5 x a\n1 2\n7 8 b"), [("My file.txt".into(), (-110., 34.)), ("b".into(), (7., 8.))]);
     }
 }
