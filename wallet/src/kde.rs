@@ -46,22 +46,29 @@ pub fn read(patience: Duration) -> Result<Vec<Item>, String> {
 }
 
 /// KDE files the keys of Chromium's relatives and of sandboxed apps in a way of its own; here they get the names they are looked for with.
+/// Browsers ask for their name in small letters, Electron apps as it is written: the key is there under both.
 fn translate(all: Vec<Item>) -> Vec<Item> {
     let mut out: Vec<Item> = vec![];
-    let (theirs, plain): (Vec<_>, Vec<_>) = all.into_iter().map(|mut i| {
+    let (mut theirs, mut plain) = (vec![], vec![]);
+    for i in all {
         let word = |k: &str| i.attributes.get(k).cloned().unwrap_or_default();
         let (server, user) = (word("server"), word("user"));
-        let new: Option<Attributes> = if server == "xdg-desktop-portal" {
-            Some(crate::portal(&user))
+        let names: Vec<Attributes> = if server == "xdg-desktop-portal" {
+            vec![crate::portal(&user)]
+        } else if let Some(a) = server.strip_suffix(" Keys").filter(|a| user == format!("{a} Safe Storage")) {
+            [a.to_lowercase(), a.into()].map(|a| Attributes::from([("xdg:schema".into(), "chrome_libsecret_os_crypt_password_v2".into()), ("application".into(), a)])).into()
         } else {
-            server.strip_suffix(" Keys").filter(|a| user == format!("{a} Safe Storage")).map(|a| Attributes::from([("xdg:schema".into(), "chrome_libsecret_os_crypt_password_v2".into()), ("application".into(), a.to_lowercase())]))
+            plain.push(i);
+            continue;
         };
-        let own = new.is_some();
-        if let Some(a) = new { i.attributes = a }
-        (own, i)
-    }).partition(|x| x.0);
+        theirs.extend(names.into_iter().map(|a| {
+            let mut i = i.clone();
+            i.attributes = a;
+            i
+        }));
+    }
     // KDE's own come last and win: they are what the browser used until now.
-    for (_, i) in plain.into_iter().chain(theirs) {
+    for i in plain.into_iter().chain(theirs) {
         out.retain(|o| o.attributes != i.attributes || i.attributes.is_empty());
         out.push(i);
     }
@@ -82,10 +89,12 @@ mod tests {
             item(&[("service", "gh"), ("username", "me")], "token"),
             item(&[("server", "xdg-desktop-portal"), ("user", "com.anthropic.Claude")], "portal"),
             item(&[("server", "mail.example"), ("user", "me")], "mail"),
+            item(&[("server", "Claude Keys"), ("user", "Claude Safe Storage"), ("type", "plaintext")], "app"),
         ]);
         let find = |a: &[(&str, &str)]| all.iter().filter(|i| i.attributes == item(a, "").attributes).map(|i| String::from_utf8_lossy(&i.secret).into_owned()).collect::<Vec<_>>();
         assert_eq!(find(&[("application", "brave"), schema]), ["real"]);
+        assert_eq!(find(&[("application", "Claude"), schema]), ["app"]);
         assert_eq!((find(&[("service", "gh"), ("username", "me")]), find(&[("server", "mail.example"), ("user", "me")])), (vec!["token".into()], vec!["mail".into()]));
-        assert!(all.iter().any(|i| i.attributes == crate::portal("com.anthropic.Claude")) && all.len() == 4);
+        assert!(all.iter().any(|i| i.attributes == crate::portal("com.anthropic.Claude")) && all.len() == 7);
     }
 }

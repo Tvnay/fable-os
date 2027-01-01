@@ -3,7 +3,7 @@
 pkgbase=fable-os
 pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-release fable-live fable-apps fab-connekt)
 pkgver=0.8.1
-pkgrel=1
+pkgrel=2
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
