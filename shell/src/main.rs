@@ -1406,7 +1406,7 @@ impl Shell {
             }
             *v != old
         };
-        if toward(&mut self.ui.near, over as u8 as f32, 18.) {
+        if toward(&mut self.ui.near, over as u8 as f32, 30.) {
             self.dirty(&[Kind::Dock]);
         }
         let mut moved = false;
@@ -1734,13 +1734,17 @@ impl PointerHandler for Shell {
                 self.here = Some(self.panels[i].output.clone());
             }
             let at = (origin.0 + pos.0, if kind == Kind::Outside { BAR } else { origin.1 } + pos.1);
+            // These look the same wherever the mouse is. A large wallpaper takes a quarter of a second to draw,
+            // and the dock the mouse is heading for would have to wait for it.
+            let still = matches!(kind, Kind::Wallpaper | Kind::Desk | Kind::Outside) || WIDGETS.contains(&kind);
             match e.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     if matches!(e.kind, PointerEventKind::Enter { .. }) {
                         if let Some(p) = &self.pointer {
                             let _ = p.set_cursor(conn, CursorIcon::Default);
                         }
-                        self.stepped = Instant::now();
+                        // The first frame already moves.
+                        self.stepped = Instant::now() - Duration::from_millis(16);
                     }
                     // While a button is down, the window manager counts from where the widget was at the start.
                     if let Some((_, from)) = self.carry.filter(|c| c.0 == kind) {
@@ -1769,7 +1773,7 @@ impl PointerHandler for Shell {
                     let changed = hover(p.ptr) != hover(Some(pos));
                     let under = p.hits.iter().find(|h| h.0.has(pos)).map(|h| h.1.clone()).filter(|_| changed);
                     p.ptr = Some(pos);
-                    p.dirty |= changed || kind == Kind::Dock;
+                    p.dirty |= !still && changed || kind == Kind::Dock;
                     if let Some(name) = under.and_then(|a| self.name_of(&a)) {
                         self.say(&name);
                     }
@@ -1783,7 +1787,7 @@ impl PointerHandler for Shell {
                     }
                     let p = &mut self.panels[i];
                     p.ptr = None;
-                    p.dirty = true;
+                    p.dirty |= !still;
                     self.stepped = Instant::now();
                     if kind == Kind::Island {
                         self.ui.big = false;

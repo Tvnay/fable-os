@@ -11,7 +11,7 @@ mod theme;
 use draw::{At, Painter, Rect, Scene};
 use resvg::tiny_skia::{IntRect, Pixmap};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, FrameCallbackData},
     delegate_dispatch2, delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::client::{
@@ -44,6 +44,10 @@ struct Shot {
     layer: Option<LayerSurface>, pointer: Option<ThemedPointer>, keyboard: Option<wl_keyboard::WlKeyboard>, painter: Painter,
     /// The whole screen as it was, in its own pixels.
     still: Pixmap,
+    /// The same for the screen: what will be in the picture, and darker, what will not. Last, what is drawn on top.
+    clear: Vec<u8>, dark: Vec<u8>, over: Vec<u8>,
+    /// Something changed, and the last drawing has not reached the screen yet. The mouse moves far more often than that.
+    dirty: bool, waiting: bool,
     windows: Vec<Rect>, accent: String,
     size: (u32, u32), how: How, at: (f32, f32), from: Option<(f32, f32)>, area: Option<Rect>, exit: Option<Option<Rect>>,
 }
@@ -65,6 +69,12 @@ fn read_rect(s: &str) -> Option<Rect> {
     Some(Rect(n.next()??, n.next()??, n.next()??, n.next()??))
 }
 
+/// The picture in the screen's order of colours, `light` parts of 255 as bright.
+fn shade(rgba: &[u8], light: u32) -> Vec<u8> {
+    let dim = |v: u8| (v as u32 * light / 255) as u8;
+    rgba.chunks_exact(4).flat_map(|p| [dim(p[2]), dim(p[1]), dim(p[0]), 255]).collect()
+}
+
 impl Shot {
     fn bar(&self) -> Rect { Rect((self.size.0 as f32 - TILE * 3. - 12.) / 2., self.size.1 as f32 - 180., TILE * 3. + 12., 50.) }
     fn tile(&self, p: (f32, f32)) -> Option<How> {
@@ -79,16 +89,14 @@ impl Shot {
             How::Screen => Some(Rect(0., 0., self.size.0 as f32, self.size.1 as f32)),
         }
     }
-    fn draw(&mut self) {
-        if self.size.0 == 0 { return }
+    fn draw(&mut self, qh: &QueueHandle<Self>) {
+        if self.size.0 == 0 || !self.dirty || self.waiting { return }
+        self.dirty = false;
         let (w, h) = (self.still.width(), self.still.height());
         let k = w as f32 / self.size.0 as f32;
         let mut s = Scene::<()>::default();
-        let (sw, sh) = (self.size.0 as f32, self.size.1 as f32);
+        let sw = self.size.0 as f32;
         let r = self.chosen();
-        // Everything that will not be in the picture is dark.
-        let hole = r.map_or(String::new(), |r| format!("M{} {}h{}v{}h-{}Z", r.0, r.1, r.2, r.3, r.2));
-        s.svg += &format!(r##"<path d="M0 0H{sw}V{sh}H0Z{hole}" fill="#000000" fill-opacity="0.45" fill-rule="evenodd"/>"##);
         if let Some(r) = r {
             s.svg += &format!(r##"<rect x="{}" y="{}" width="{}" height="{}" fill="none" stroke="#ffffff" stroke-width="1.5"/>"##, r.0, r.1, r.2, r.3);
             if self.from.is_some() { s.text(At::Middle, (r.0 + r.2 / 2.).clamp(50., sw - 50.), if r.1 > 24. { r.1 - 8. } else { r.1 + 20. }, 12.5, 600, "#ffffff", 1., &format!("{} × {}", (r.2 * k).round(), (r.3 * k).round())) }
@@ -104,23 +112,29 @@ impl Shot {
             let hint = match self.how { How::Area => "Draw a frame around what you want", How::Window => "Click a window", How::Screen => "Click anywhere" };
             s.text(At::Middle, sw / 2., b.1 + 72., 12.5, 500, "#ffffff", 0.95, &format!("{hint}. Tab changes, Esc stops."));
         }
-        let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888) else { self.exit = Some(None); return };
-        let mut over = vec![0; canvas.len()];
-        self.painter.paint(&s, &mut over, w, h, k);
-        // The painter gives the screen's order of colours, the picture has red first.
-        for ((c, o), p) in canvas.chunks_exact_mut(4).zip(over.chunks_exact(4)).zip(self.still.data().chunks_exact(4)) {
+        let Ok((buffer, canvas)) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Xrgb8888) else { self.exit = Some(None); return };
+        canvas.copy_from_slice(&self.dark);
+        if let Some(p) = r.and_then(|r| pixels(r, k, w, h)) {
+            let (x, long, row) = (p.x() as usize * 4, p.width() as usize * 4, w as usize * 4);
+            for from in (p.top() as usize..p.bottom() as usize).map(|y| y * row + x) { canvas[from..from + long].copy_from_slice(&self.clear[from..from + long]) }
+        }
+        self.painter.paint(&s, &mut self.over, w, h, k);
+        for (c, o) in canvas.chunks_exact_mut(4).zip(self.over.chunks_exact(4)).filter(|(_, o)| o[3] > 0) {
             let a = 255 - o[3] as u32;
-            for (i, v) in [p[2], p[1], p[0]].into_iter().enumerate() { c[i] = (o[i] as u32 + v as u32 * a / 255).min(255) as u8 }
-            c[3] = 255;
+            for i in 0..3 { c[i] = (o[i] as u32 + c[i] as u32 * a / 255).min(255) as u8 }
         }
         let Some(layer) = &self.layer else { return };
         let surface = layer.wl_surface();
         surface.set_buffer_scale((k.round() as i32).max(1));
         surface.damage_buffer(0, 0, w as i32, h as i32);
-        if buffer.attach_to(surface).is_ok() { layer.commit() }
+        if buffer.attach_to(surface).is_ok() {
+            surface.frame(qh, FrameCallbackData(surface.clone()));
+            layer.commit();
+            self.waiting = true;
+        }
     }
     fn take(&mut self) { if let Some(r) = self.chosen() { self.exit = Some(Some(r)) } }
-    fn turn(&mut self, how: How) { (self.how, self.area, self.from) = (how, None, None); self.draw() }
+    fn turn(&mut self, how: How) { (self.how, self.area, self.from, self.dirty) = (how, None, None, true) }
 }
 
 fn folder() -> PathBuf {
@@ -143,7 +157,8 @@ fn run() -> Result<(), String> {
     let layers = LayerShell::bind(&globals, &qh).map_err(|x| e(&x))?;
     let shm = Shm::bind(&globals, &qh).map_err(|x| e(&x))?;
     let pool = SlotPool::new(1 << 20, &shm).map_err(|x| e(&x))?;
-    let mut s = Shot { registry: RegistryState::new(&globals), outputs: OutputState::new(&globals, &qh), seats: SeatState::new(&globals, &qh), shm, pool, compositor, layer: None, pointer: None, keyboard: None, painter: Painter::new(), still, windows, accent: format!("#{:06x}", theme::current().accent), size: (0, 0), how: How::Area, at: (-1., -1.), from: None, area: None, exit: None };
+    let (clear, dark) = (shade(still.data(), 255), shade(still.data(), 140));
+    let mut s = Shot { registry: RegistryState::new(&globals), outputs: OutputState::new(&globals, &qh), seats: SeatState::new(&globals, &qh), shm, pool, compositor, layer: None, pointer: None, keyboard: None, painter: Painter::new(), over: vec![0; clear.len()], still, clear, dark, dirty: false, waiting: false, windows, accent: format!("#{:06x}", theme::current().accent), size: (0, 0), how: How::Area, at: (-1., -1.), from: None, area: None, exit: None };
     queue.roundtrip(&mut s).map_err(|x| e(&x))?;
     let output = s.outputs.outputs().find(|o| name.is_some() && s.outputs.info(o).and_then(|i| i.name) == name);
     let layer = layers.create_layer_surface(&qh, s.compositor.create_surface(&qh), Layer::Overlay, Some("fable-shot"), output.as_ref());
@@ -155,7 +170,11 @@ fn run() -> Result<(), String> {
     let answer = loop {
         queue.blocking_dispatch(&mut s).map_err(|x| e(&x))?;
         if let Some(a) = s.exit { break a }
+        s.draw(&qh);
     };
+    // The screen is free again at once, saving takes a moment.
+    s.layer = None;
+    let _ = conn.flush();
     let Some(r) = answer else { return Ok(()) };
     let k = s.still.width() as f32 / s.size.0 as f32;
     let place = pixels(r, k, s.still.width(), s.still.height()).ok_or("Nothing was chosen")?;
@@ -173,26 +192,24 @@ fn main() { if let Err(e) = run() { eprintln!("fable-shot: {e}"); std::process::
 
 impl LayerShellHandler for Shot {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) { self.exit = Some(None) }
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, c: LayerSurfaceConfigure, _: u32) { self.size = c.new_size; self.draw() }
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, c: LayerSurfaceConfigure, _: u32) { (self.size, self.dirty) = (c.new_size, true) }
 }
 impl PointerHandler for Shot {
     fn pointer_frame(&mut self, conn: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
-        let mut draw = false;
         for ev in events {
             self.at = (ev.position.0 as f32, ev.position.1 as f32);
             match ev.kind {
-                PointerEventKind::Enter { .. } => { let _ = self.pointer.as_ref().map(|p| p.set_cursor(conn, CursorIcon::Crosshair)); draw = true }
-                PointerEventKind::Motion { .. } => { if let Some(f) = self.from { self.area = Some(between(f, self.at, self.size)) } draw |= self.from.is_some() || self.how == How::Window }
+                PointerEventKind::Enter { .. } => { let _ = self.pointer.as_ref().map(|p| p.set_cursor(conn, CursorIcon::Crosshair)); self.dirty = true }
+                PointerEventKind::Motion { .. } => { if let Some(f) = self.from { self.area = Some(between(f, self.at, self.size)) } self.dirty |= self.from.is_some() || self.how == How::Window }
                 PointerEventKind::Press { button: 0x110, .. } => match self.tile(self.at) {
-                    Some(how) => { self.how = how; self.area = None; draw = true }
-                    None if self.how == How::Area => { self.from = Some(self.at); self.area = None; draw = true }
+                    Some(how) => { self.how = how; self.area = None; self.dirty = true }
+                    None if self.how == How::Area => { self.from = Some(self.at); self.area = None; self.dirty = true }
                     None => self.take(),
                 },
-                PointerEventKind::Release { button: 0x110, .. } => if self.from.take().is_some() { self.take(); draw = true },
+                PointerEventKind::Release { button: 0x110, .. } => if self.from.take().is_some() { self.take(); self.dirty = true },
                 _ => {}
             }
         }
-        if draw && self.exit.is_none() { self.draw() }
     }
 }
 impl KeyboardHandler for Shot {
@@ -230,7 +247,7 @@ impl SeatHandler for Shot {
 impl CompositorHandler for Shot {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: i32) {}
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) { self.waiting = false }
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &wl_output::WlOutput) {}
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &wl_output::WlOutput) {}
 }
@@ -251,6 +268,10 @@ delegate_dispatch2!(Shot);
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn shades_in_the_order_of_the_screen() {
+        assert_eq!(shade(&[200, 100, 51, 255], 255), [51, 100, 200, 255]);
+        assert_eq!(shade(&[255, 0, 51, 255], 140), [28, 0, 140, 255]);
+    }
     #[test] fn cuts_what_was_drawn() {
         let r = between((90., 80.), (-5., 20.), (100, 60));
         assert_eq!(r, Rect(0., 20., 90., 40.));
