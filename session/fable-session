@@ -1,12 +1,14 @@
 #!/bin/sh
 # Starts Fable OS from the login screen: the window manager, and inside it the shell. Leaving the shell logs out.
 share=/usr/share/fable-os/session
-vars="XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_MENU_PREFIX QT_QPA_PLATFORMTHEME KDE_FULL_SESSION KDE_SESSION_VERSION"
+vars="XDG_CURRENT_DESKTOP XDG_DATA_DIRS XDG_CONFIG_DIRS XDG_MENU_PREFIX QT_QPA_PLATFORMTHEME KDE_FULL_SESSION KDE_SESSION_VERSION GNOME_DESKTOP_SESSION_ID"
 
 if [ "$1" != inside ]; then
     # CachyOS slows login pages down, and everything started from one would stay slow with it.
     renice -n 0 $$ > /dev/null 2>&1; ionice -c 2 -n 4 -p $$ 2> /dev/null
     export XDG_CURRENT_DESKTOP=Fable XDG_SESSION_TYPE=wayland
+    # Electron apps do not know Fable, and without a desktop they know they save nothing in the wallet. This one makes them use it.
+    export GNOME_DESKTOP_SESSION_ID=this-is-deprecated
     export XDG_DATA_DIRS="$share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     export XDG_CONFIG_DIRS="$share/xdg:${XDG_CONFIG_DIRS:-/etc/xdg}"
     # KDE apps keep their icons, colours and "Open with" lists. Without KDE's part, Qt apps still get Fable's file dialogs.
