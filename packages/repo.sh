@@ -26,7 +26,10 @@ trap 'rm -r "$out"' EXIT
 for f in "$from"/*-"$version"-*.pkg.tar.zst "$from"/brave-bin-*.pkg.tar.zst; do
     [ -e "$f" ] || continue
     case $f in *-debug-*) continue ;; esac
-    cp "$f" "$out/$(basename "$f" | tr : .)"
+    to=$out/$(basename "$f" | tr : .)
+    # makepkg adds a list of every program on the builder's computer, which pacman does not read.
+    bsdtar -cf - --exclude .BUILDINFO "@$f" | zstd -q -T0 -9 > "$to"
+    if bsdtar -xOf "$to" | grep -qaF "$HOME"; then echo "$f names your home folder. Nothing was uploaded." >&2; exit 1; fi
 done
 cd "$out"
 # This folder is no git folder, so gh has to be told.
