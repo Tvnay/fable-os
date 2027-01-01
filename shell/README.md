@@ -6,10 +6,10 @@ Everything on the screen that is not a window: bar, dock, Dynamic Island, Start 
 
 | | |
 | --- | --- |
-| **Dynamic Island** | Shows charging, calls, a timer, music, notifications, volume, brightness and power mode. Any program that uses the microphone counts as a call. Click it for music controls or to start a timer. Its glass, darkness and wave are in Fable Settings. The wave is drawn, it does not follow the pitch of the music. |
+| **Dynamic Island** | A notch in the top edge of the screen while nothing happens; it comes loose as a round pill when something does. Shows charging, calls, a timer, music, notifications, volume, brightness and power mode. Any program that uses the microphone counts as a call. Click it for music controls or to start a timer. Its glass, darkness and wave are in Fable Settings. The wave is drawn, it does not follow the pitch of the music. |
 | **Desktop** | Shows what is in the Desktop folder. New files line up from the top right down; drag them wherever you like and they stay there (`~/.config/fable-os/desk-places`). Double click opens, right click also renames, converts and moves to the trash. Hold a file still and a ring shows what it can become, as in [Fable Files](../files/). Drag files off it into any window, or drop files from any window on it or on one of its folders: they are moved, or copied while you hold Ctrl, and nothing is ever replaced. Right click beside them for a new folder or text document, Files, Trident, a sticky note, the wallpaper and the settings. |
 | **Widgets** | Drag them where you want them; they stay there. Fable Settings puts them back. |
-| **Control centre** | Separate pieces of clear glass. Power modes: Power saver, Balanced, Plus Ultra. |
+| **Control centre** | Separate pieces of clear glass that pour out of their button in the bar and back into it. Power modes: Power saver, Balanced, Plus Ultra. |
 | **Dock** | Left click opens, switches or minimises; middle click opens another window; right click pins and closes. It slides away under a maximised window and comes back at the bottom edge. |
 | **Start menu** | Super key, or the first dock icon. Type to search, right click to pin. |
 

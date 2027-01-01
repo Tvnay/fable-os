@@ -104,7 +104,7 @@ index cbc8938..876ffb6 100644
      let mut event_loop = EventLoop::try_new().unwrap();
  
 diff --git a/src/backend/render/mod.rs b/src/backend/render/mod.rs
-index 9ad6158..9f73cc4 100644
+index 9ad6158..7b059fa 100644
 --- a/src/backend/render/mod.rs
 +++ b/src/backend/render/mod.rs
 @@ -91,6 +91,7 @@ pub mod animations;
@@ -139,7 +139,36 @@ index 9ad6158..9f73cc4 100644
  
      Ok(())
  }
-@@ -1377,6 +1381,7 @@ where
+@@ -907,6 +911,20 @@ where
+                 })
+                 .unwrap_or([0; 4]);
+ 
++                let warp = match warp::panel(&layer, geometry, radii, scale) {
++                    warp::Panel::Still => None,
++                    warp::Panel::Moving(warp) => Some(warp),
++                    warp::Panel::Gone => return ControlFlow::Continue(()),
++                };
++                let warped = |elem| {
++                    crop_to_output(WorkspaceRenderElement::Window(CosmicMappedRenderElement::Warp(elem)))
++                        .map(Into::into)
++                };
++                let below = warp.map(|[above, below]| {
++                    elements.extend(warped(above));
++                    below
++                });
++
+                 let namespace = output
+                     .user_data()
+                     .get::<OutputId>()
+@@ -936,6 +954,7 @@ where
+                     },
+                     None,
+                 );
++                elements.extend(below.and_then(warped));
+             }
+             Stage::OverrideRedirect { surface, location } => {
+                 if let Some(wl_surface) = surface.wl_surface() {
+@@ -1377,6 +1396,7 @@ where
                                  .map(|val| val as u8 as f32)
                                  .unwrap_or(0.),
                          ),
@@ -257,10 +286,10 @@ index 0000000..1434db3
 +}
 diff --git a/src/backend/render/shaders/warp.frag b/src/backend/render/shaders/warp.frag
 new file mode 100644
-index 0000000..98a7562
+index 0000000..7275c64
 --- /dev/null
 +++ b/src/backend/render/shaders/warp.frag
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,81 @@
 +#version 100
 +// Fable OS window effects: redraws the picture of a window bent (jelly) or poured into the dock (genie).
 +
@@ -273,6 +302,8 @@ index 0000000..98a7562
 +
 +uniform vec2 region;  // size of the picture
 +uniform vec4 win;     // where the window is in it: x, y, width, height
++uniform mat4 pane[4]; // the same for each pane of a panel; a window is a single one
++uniform float panes;
 +uniform vec4 corner_radius;  // top left, top right, bottom right, bottom left
 +uniform mat3 bend_x;  // how far a 3 by 3 grid of points is pulled
 +uniform mat3 bend_y;
@@ -298,21 +329,38 @@ index 0000000..98a7562
 +
 +vec2 pour(vec2 p) {
 +    float end = icon.y + icon.w * 0.5;
++    // Up into the bar it is the same thing upside down.
++    bool up = end < win.y;
++    float turn = 2.0 * win.y + win.w;
++    if (up) {
++        p.y = turn - p.y;
++        end = turn - end;
++    }
 +    float narrow = smoothstep(0.0, 0.45, genie);
 +    float top = mix(win.y, end, smoothstep(0.3, 1.0, genie));
 +    float bottom = mix(win.y + win.w, end, smoothstep(0.0, 0.5, genie));
 +    float s = smoothstep(win.y, end, p.y) * narrow;
 +    float left = mix(win.x, icon.x, s);
 +    float right = mix(win.x + win.z, icon.x + icon.z, s);
-+    return win.xy + win.zw * vec2((p.x - left) / (right - left), (p.y - top) / max(bottom - top, 1.0));
++    vec2 uv = vec2((p.x - left) / (right - left), (p.y - top) / max(bottom - top, 1.0));
++    return win.xy + win.zw * (up ? vec2(uv.x, 1.0 - uv.y) : uv);
++}
++
++float beside(vec4 box, vec2 q) {
++    vec2 c = q - box.xy - box.zw * 0.5;
++    vec2 side = c.y < 0.0 ? corner_radius.xy : corner_radius.wz;
++    float r = min(c.x < 0.0 ? side.x : side.y, min(box.z, box.w) * 0.5);
++    vec2 d = abs(c) - box.zw * 0.5 + r;
++    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
 +}
 +
 +float outside(vec2 q) {
-+    vec2 c = q - win.xy - win.zw * 0.5;
-+    vec2 side = c.y < 0.0 ? corner_radius.xy : corner_radius.wz;
-+    float r = c.x < 0.0 ? side.x : side.y;
-+    vec2 d = abs(c) - win.zw * 0.5 + r;
-+    return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - r;
++    float d = beside(pane[0][0], q);
++    for (int i = 1; i < 16; i++) {
++        if (float(i) >= panes) break;
++        d = min(d, beside(pane[i / 4][i - i / 4 * 4], q));
++    }
++    return d;
 +}
 +
 +void main() {
@@ -325,10 +373,10 @@ index 0000000..98a7562
 +}
 diff --git a/src/backend/render/warp.rs b/src/backend/render/warp.rs
 new file mode 100644
-index 0000000..60489fd
+index 0000000..9046e3f
 --- /dev/null
 +++ b/src/backend/render/warp.rs
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,663 @@
 +//! Fable OS window effects. A copy of the screen is taken before and after a window is drawn; then the first
 +//! goes back and the window is drawn from the second one, bent. This way it works for every app and its glass.
 +use std::{
@@ -356,10 +404,11 @@ index 0000000..60489fd
 +            utils::CommitCounter,
 +        },
 +    },
-+    desktop::space::SpaceElement,
++    desktop::{LayerSurface, space::SpaceElement},
 +    utils::{
 +        Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform, user_data::UserDataMap,
 +    },
++    wayland::{compositor::with_states, shell::wlr_layer::KeyboardInteractivity},
 +};
 +
 +use super::{element::AsGlowRenderer, wayland::blur_effect::blit_from_active_fb};
@@ -370,6 +419,7 @@ index 0000000..60489fd
 +        window::{CosmicWindowRenderElement, SSD_HEIGHT},
 +    },
 +    utils::prelude::*,
++    wayland::handlers::background_effect::ComputedBlurRegionCachedState,
 +};
 +
 +pub struct WarpShader(GlesTexProgram);
@@ -379,6 +429,8 @@ index 0000000..60489fd
 +        let uniforms = [
 +            ("region", UniformType::_2f),
 +            ("win", UniformType::_4f),
++            ("pane", UniformType::Matrix4x4),
++            ("panes", UniformType::_1f),
 +            ("corner_radius", UniformType::_4f),
 +            ("bend_x", UniformType::Matrix3x3),
 +            ("bend_y", UniformType::Matrix3x3),
@@ -394,6 +446,7 @@ index 0000000..60489fd
 +    }
 +}
 +
++pub const GENIE_ANIMATION_DURATION: Duration = Duration::from_millis(460);
 +static SPEED: AtomicU32 = AtomicU32::new(100);
 +
 +fn settings() -> PathBuf {
@@ -544,13 +597,14 @@ index 0000000..60489fd
 +            window.loc - Point::from((room, room)),
 +            window.size + (room * 2, room * 2).into(),
 +        );
-+        Some(self.warp(region, window, radii, scale, Rectangle::default(), 0.))
++        Some(self.warp(region, window, &[window], radii, scale, Rectangle::default(), 0.))
 +    }
 +
 +    /// `amount` runs from 0, a normal window, to 1, inside its icon in the dock.
 +    pub fn genie(
 +        &mut self,
 +        window: Rectangle<i32, Logical>,
++        panes: &[Rectangle<i32, Logical>],
 +        radii: [u8; 4],
 +        scale: f64,
 +        icon: Rectangle<i32, Logical>,
@@ -562,13 +616,16 @@ index 0000000..60489fd
 +            window.size + (room * 2, room * 2).into(),
 +        )
 +        .merge(icon);
-+        self.warp(region, window, radii, scale, icon, amount.clamp(0.001, 1.))
++        // Slow at both ends.
++        let amount = amount * amount * (3. - 2. * amount) * 0.5 + amount * 0.5;
++        self.warp(region, window, panes, radii, scale, icon, amount.clamp(0.001, 1.))
 +    }
 +
 +    fn warp(
 +        &mut self,
 +        region: Rectangle<i32, Logical>,
 +        window: Rectangle<i32, Logical>,
++        panes: &[Rectangle<i32, Logical>],
 +        radii: [u8; 4],
 +        scale: f64,
 +        icon: Rectangle<i32, Logical>,
@@ -587,15 +644,28 @@ index 0000000..60489fd
 +            matrices: vec![self.pull.map(|p| p[axis])],
 +            transpose: false,
 +        };
++        // shortcut: the shader has room for 16 panes, make its array longer when a panel needs more
++        let mut boxes = [[0.; 16]; 4];
++        for (i, pane) in panes.iter().take(16).enumerate() {
++            boxes[i / 4][i % 4 * 4..][..4].copy_from_slice(&place(*pane));
++        }
++        let boxes = UniformValue::Matrix4x4 {
++            matrices: boxes.to_vec(),
++            transpose: false,
++        };
++        // The panes of a panel lie too close together for a shadow each.
++        let shadow = if panes.len() > 1 { 0. } else { 0.45 * (1. - genie) };
 +        let uniforms = vec![
 +            Uniform::new("region", (region.size.w as f32, region.size.h as f32)),
 +            Uniform::new("win", place(window)),
++            Uniform::new("pane", boxes),
++            Uniform::new("panes", panes.len() as f32),
 +            Uniform::new("corner_radius", radii.map(|r| r as f32)),
 +            Uniform::new("bend_x", bend(0)),
 +            Uniform::new("bend_y", bend(1)),
 +            Uniform::new("icon", place(icon)),
 +            Uniform::new("genie", genie),
-+            Uniform::new("shadow", 0.45 * (1. - genie)),
++            Uniform::new("shadow", shadow),
 +        ];
 +        [0, 1].map(|below| WarpElement {
 +            id: self.ids[below].clone(),
@@ -607,6 +677,93 @@ index 0000000..60489fd
 +            uniforms: if below == 0 { uniforms.clone() } else { vec![] },
 +        })
 +    }
++}
++
++/// How far a panel has come out of its button in the bar, or gone back into it.
++#[derive(Debug)]
++struct Squeeze {
++    jelly: Jelly,
++    start: Instant,
++    closing: bool,
++    on: bool,
++}
++
++impl Squeeze {
++    fn new() -> Self {
++        Self {
++            jelly: Jelly::default(),
++            start: Instant::now(),
++            closing: false,
++            on: squeezes(),
++        }
++    }
++
++    fn progress(&self) -> f32 {
++        (self.start.elapsed().as_secs_f32() / paced(GENIE_ANIMATION_DURATION).as_secs_f32()).min(1.)
++    }
++
++    /// 0 is open and 1 is inside the button. Turned round on the way, it goes back from where it is.
++    fn amount(&mut self, closing: bool) -> f32 {
++        if closing != self.closing {
++            let back = 1. - self.progress();
++            (self.closing, self.on) = (closing, squeezes());
++            self.start = Instant::now() - paced(GENIE_ANIMATION_DURATION).mul_f32(back);
++        }
++        let done = if self.on { self.progress() } else { 1. };
++        if closing { done } else { 1. - done }
++    }
++}
++
++/// The same choice as for windows.
++fn squeezes() -> bool {
++    !matches!(chosen("minimise-effect").as_str(), "off" | "scale")
++}
++
++static MOVING: Mutex<Option<Instant>> = Mutex::new(None);
++
++pub fn panels_moving() -> bool {
++    MOVING.lock().unwrap().is_some_and(|last| last.elapsed() < Duration::from_millis(50))
++}
++
++pub enum Panel {
++    Still,
++    Moving([WarpElement; 2]),
++    Gone,
++}
++
++/// Fable's shell names a panel after its button: "fable-centre", its left edge and its width. Before it takes
++/// the panel away, the panel lets go of the keyboard.
++pub fn panel(
++    layer: &LayerSurface,
++    panel: Rectangle<i32, Logical>,
++    radii: [u8; 4],
++    scale: f64,
++) -> Panel {
++    let Some(button) = layer.namespace().strip_prefix("fable-centre ") else {
++        return Panel::Still;
++    };
++    let mut n = button.split_whitespace().map_while(|n| n.parse::<i32>().ok());
++    let (Some(x), Some(w)) = (n.next(), n.next().filter(|w| *w > 0)) else {
++        return Panel::Still;
++    };
++    let closing = layer.cached_state().keyboard_interactivity == KeyboardInteractivity::None;
++    with_states(layer.wl_surface(), |states| {
++        let mut blur = states.cached_state.get::<ComputedBlurRegionCachedState>();
++        let region = blur.current().blur_region.iter().flatten();
++        let panes: Vec<_> = region.map(|r| Rectangle::new(panel.loc + r.loc, r.size)).collect();
++        let squeeze = states.data_map.get_or_insert_threadsafe(|| Mutex::new(Squeeze::new()));
++        let mut squeeze = squeeze.lock().unwrap();
++        let amount = squeeze.amount(closing);
++        if amount == 0. || panes.is_empty() {
++            return Panel::Still;
++        }
++        if amount == 1. && closing {
++            return Panel::Gone;
++        }
++        *MOVING.lock().unwrap() = Some(Instant::now());
++        let button = Rectangle::new((x, 0).into(), (w, panel.loc.y.max(2)).into());
++        Panel::Moving(squeeze.jelly.genie(panel, &panes, radii, scale, button, amount))
++    })
 +}
 +
 +pub struct WarpElement {
@@ -766,6 +923,23 @@ index 0000000..60489fd
 +        }
 +        assert!(back, "it swings past its place");
 +        assert!(!j.moving() && j.pull[8] == [0., 0.]);
++    }
++
++    #[test]
++    fn a_panel_turns_round_where_it_is() {
++        let mut s = Squeeze { on: true, ..Squeeze::new() };
++        // Only now is the speed from the settings known.
++        let long = paced(GENIE_ANIMATION_DURATION);
++        assert!(s.amount(false) > 0.95, "it starts in its button");
++        s.start = Instant::now() - long.mul_f32(0.3);
++        (s.closing, s.on) = (true, true);
++        let before = s.amount(true);
++        assert!((before - 0.3).abs() < 0.05);
++        if squeezes() {
++            assert!((s.amount(false) - before).abs() < 0.05);
++        }
++        (s.closing, s.start) = (false, Instant::now() - long);
++        assert_eq!(s.amount(false), 0.);
 +    }
 +}
 +
@@ -1738,6 +1912,21 @@ index 7550210..722ec2f 100644
          }
      }
      #[profiling::function]
+diff --git a/src/shell/focus/mod.rs b/src/shell/focus/mod.rs
+index 1276887..82ed773 100644
+--- a/src/shell/focus/mod.rs
++++ b/src/shell/focus/mod.rs
+@@ -806,7 +806,9 @@ fn focus_target_is_valid(
+             is_sticky || is_in_focus_stack
+         }
+         KeyboardFocusTarget::LayerSurface(layer) => {
+-            layer_map_for_output(output).layers().any(|l| l == &layer)
++            // A panel may let go of the keyboard before it leaves the screen.
++            layer.can_receive_keyboard_focus()
++                && layer_map_for_output(output).layers().any(|l| l == &layer)
+         }
+         KeyboardFocusTarget::Group(WindowGroup { node, .. }) => shell
+             .workspaces
 diff --git a/src/shell/grabs/moving.rs b/src/shell/grabs/moving.rs
 index d8b2dde..adbf85a 100644
 --- a/src/shell/grabs/moving.rs
@@ -1830,7 +2019,7 @@ index 9d76767..debb49d 100644
              std::mem::drop(resize_state);
  
 diff --git a/src/shell/layout/floating/mod.rs b/src/shell/layout/floating/mod.rs
-index da54445..15f8da2 100644
+index da54445..33fe903 100644
 --- a/src/shell/layout/floating/mod.rs
 +++ b/src/shell/layout/floating/mod.rs
 @@ -29,7 +29,11 @@ use smithay::{
@@ -1841,22 +2030,21 @@ index da54445..15f8da2 100644
 +    backend::render::{
 +        IndicatorShader, Key, Usage,
 +        element::AsGlowRenderer,
-+        warp::{Ghost, chosen, keep_place, kept_place, paced},
++        warp::{GENIE_ANIMATION_DURATION, Ghost, chosen, keep_place, kept_place, paced},
 +    },
      shell::{
          CosmicSurface, Direction, ManagedLayer, MoveResult, ResizeMode,
          element::{
-@@ -53,6 +57,9 @@ mod grabs;
+@@ -53,6 +57,8 @@ mod grabs;
  pub use self::grabs::*;
  
  pub const ANIMATION_DURATION: Duration = Duration::from_millis(200);
 +const MAXIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(300);
 +const OPEN_ANIMATION_DURATION: Duration = Duration::from_millis(240);
-+const GENIE_ANIMATION_DURATION: Duration = Duration::from_millis(460);
  pub const MINIMIZE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
  const SHAKE_ANIMATION_DURATION: Duration = Duration::from_millis(320);
  const SHAKE_AMPLITUDE: f32 = 10.0;
-@@ -63,6 +70,7 @@ pub struct FloatingLayout {
+@@ -63,6 +69,7 @@ pub struct FloatingLayout {
      last_output_size: Size<i32, Local>,
      spawn_order: Vec<CosmicMapped>,
      animations: HashMap<CosmicMapped, Animation>,
@@ -1864,7 +2052,7 @@ index da54445..15f8da2 100644
      hovered_stack: Option<(CosmicMapped, Rectangle<i32, Local>)>,
      dirty: AtomicBool,
      pub theme: cosmic::Theme,
-@@ -79,16 +87,23 @@ enum Animation {
+@@ -79,16 +86,23 @@ enum Animation {
          start: Instant,
          previous_geometry: Rectangle<i32, Local>,
          target_geometry: Rectangle<i32, Local>,
@@ -1888,7 +2076,7 @@ index da54445..15f8da2 100644
  }
  
  impl Animation {
-@@ -98,28 +113,52 @@ impl Animation {
+@@ -98,28 +112,52 @@ impl Animation {
              Animation::Minimize { start, .. } => start,
              Animation::Unminimize { start, .. } => start,
              Animation::Shake { start, .. } => start,
@@ -1955,7 +2143,7 @@ index da54445..15f8da2 100644
          }
      }
  
-@@ -135,6 +174,9 @@ impl Animation {
+@@ -135,6 +173,9 @@ impl Animation {
                  previous_geometry, ..
              } => previous_geometry,
              Animation::Shake { geometry, .. } => geometry,
@@ -1965,7 +2153,7 @@ index da54445..15f8da2 100644
          }
      }
  
-@@ -145,13 +187,9 @@ impl Animation {
+@@ -145,13 +186,9 @@ impl Animation {
          tiled_state: Option<&TiledCorners>,
          gaps: (i32, i32),
      ) -> Rectangle<i32, Local> {
@@ -1982,7 +2170,7 @@ index da54445..15f8da2 100644
                  let envelope: f32 = ease(EaseOutCubic, 1.0, 0.0, progress);
                  let offset =
                      (SHAKE_AMPLITUDE * envelope * (progress * 3.0 * std::f32::consts::TAU).sin())
-@@ -166,31 +204,27 @@ impl Animation {
+@@ -166,31 +203,27 @@ impl Animation {
              }
              | Animation::Unminimize {
                  target_geometry, ..
@@ -2027,7 +2215,7 @@ index da54445..15f8da2 100644
      }
  }
  
-@@ -401,7 +435,7 @@ impl FloatingLayout {
+@@ -401,7 +434,7 @@ impl FloatingLayout {
  
          mapped.moved_since_mapped.store(true, Ordering::SeqCst);
  
@@ -2036,7 +2224,7 @@ index da54445..15f8da2 100644
              if let Some(existing_anim) = self.animations.get_mut(&mapped) {
                  match existing_anim {
                      Animation::Unminimize {
-@@ -411,6 +445,7 @@ impl FloatingLayout {
+@@ -411,6 +444,7 @@ impl FloatingLayout {
                      }
                      Animation::Minimize { .. }
                      | Animation::Tiled { .. }
@@ -2044,7 +2232,7 @@ index da54445..15f8da2 100644
                      | Animation::Shake { .. } => {}
                  }
              } else {
-@@ -457,6 +492,7 @@ impl FloatingLayout {
+@@ -457,6 +491,7 @@ impl FloatingLayout {
          anchor: Option<Rectangle<i32, Local>>,
      ) {
          let already_mapped = self.space.element_geometry(&mapped).map(RectExt::as_local);
@@ -2052,7 +2240,7 @@ index da54445..15f8da2 100644
          let mut win_geo = mapped.geometry().as_local();
  
          let output = self.space.outputs().next().unwrap().clone();
-@@ -465,17 +501,29 @@ impl FloatingLayout {
+@@ -465,17 +500,29 @@ impl FloatingLayout {
          mapped.set_bounds(output_geometry.size);
          let last_geometry = *mapped.last_geometry.lock().unwrap();
          let min_size = mapped.min_size().unwrap_or((320, 240).into());
@@ -2085,7 +2273,7 @@ index da54445..15f8da2 100644
                  )
                      .into(),
              );
-@@ -515,7 +563,7 @@ impl FloatingLayout {
+@@ -515,7 +562,7 @@ impl FloatingLayout {
          }
  
          let position = position
@@ -2094,7 +2282,7 @@ index da54445..15f8da2 100644
              .or_else(|| {
                  anchor.map(|anchor| centered_on(win_geo.size, anchor, output_geometry.as_local()))
              })
-@@ -653,13 +701,28 @@ impl FloatingLayout {
+@@ -653,13 +700,28 @@ impl FloatingLayout {
          mapped.set_tiled(false);
          mapped.set_geometry(Rectangle::new(position, win_geo.size).to_global(&output));
          mapped.configure();
@@ -2125,7 +2313,7 @@ index da54445..15f8da2 100644
                  },
              );
          }
-@@ -698,14 +761,18 @@ impl FloatingLayout {
+@@ -698,14 +760,18 @@ impl FloatingLayout {
          self.space.refresh();
          let target_geometry = self.space.element_geometry(&mapped).unwrap().as_local();
  
@@ -2152,7 +2340,7 @@ index da54445..15f8da2 100644
      }
  
      pub fn unmap(
-@@ -716,7 +783,8 @@ impl FloatingLayout {
+@@ -716,7 +782,8 @@ impl FloatingLayout {
          let mut mapped_geometry = self.space.element_geometry(window).map(RectExt::as_local)?;
          let _ = self.animations.remove(window);
  
@@ -2162,7 +2350,7 @@ index da54445..15f8da2 100644
              self.animations.insert(
                  window.clone(),
                  Animation::Minimize {
-@@ -729,6 +797,7 @@ impl FloatingLayout {
+@@ -729,6 +796,7 @@ impl FloatingLayout {
                          mapped_geometry
                      },
                      target_geometry: to,
@@ -2170,7 +2358,7 @@ index da54445..15f8da2 100644
                  },
              );
          }
-@@ -753,6 +822,12 @@ impl FloatingLayout {
+@@ -753,6 +821,12 @@ impl FloatingLayout {
          }
  
          self.space.unmap_elem(window);
@@ -2183,7 +2371,7 @@ index da54445..15f8da2 100644
          if let Some(pos) = self.spawn_order.iter().position(|w| w == window) {
              self.spawn_order.truncate(pos);
          }
-@@ -1455,18 +1530,26 @@ impl FloatingLayout {
+@@ -1455,18 +1529,26 @@ impl FloatingLayout {
      }
  
      pub fn animations_going(&self) -> bool {
@@ -2218,7 +2406,7 @@ index da54445..15f8da2 100644
          });
          if self.animations.is_empty() != was_empty {
              self.dirty.store(true, Ordering::SeqCst);
-@@ -1573,6 +1656,10 @@ impl FloatingLayout {
+@@ -1573,6 +1655,10 @@ impl FloatingLayout {
          };
          let output_scale = output.current_scale().fractional_scale();
          let mut lower_elements = SmallVec::<[_; 4]>::new_const();
@@ -2229,7 +2417,7 @@ index da54445..15f8da2 100644
  
          for elem in self
              .animations
-@@ -1586,9 +1673,39 @@ impl FloatingLayout {
+@@ -1586,9 +1672,39 @@ impl FloatingLayout {
                  .get(elem)
                  .map(|anim| (*anim.previous_geometry(), alpha * anim.alpha()))
                  .unwrap_or_else(|| (self.space.element_geometry(elem).unwrap().as_local(), alpha));
@@ -2248,11 +2436,11 @@ index da54445..15f8da2 100644
 +            let warp = if let Some((window, icon, amount)) = genie {
 +                Some(elem.jelly.lock().unwrap().genie(
 +                    window.as_logical(),
++                    &[window.as_logical()],
 +                    radii,
 +                    output_scale,
 +                    icon.as_logical(),
-+                    // Slow at both ends.
-+                    amount * amount * (3.0 - 2.0 * amount) * 0.5 + amount * 0.5,
++                    amount,
 +                ))
 +            } else if self.animations.contains_key(elem) {
 +                None
@@ -2270,7 +2458,7 @@ index da54445..15f8da2 100644
                  let original_geo = anim.previous_geometry();
                  geometry = anim.geometry(
                      output_geometry,
-@@ -1732,6 +1849,9 @@ impl FloatingLayout {
+@@ -1732,6 +1848,9 @@ impl FloatingLayout {
              for elem in lower_elements.drain(..) {
                  push(elem);
              }
@@ -2281,7 +2469,7 @@ index da54445..15f8da2 100644
      }
  
 diff --git a/src/shell/mod.rs b/src/shell/mod.rs
-index be53df4..c75a2cd 100644
+index be53df4..1a2bb8f 100644
 --- a/src/shell/mod.rs
 +++ b/src/shell/mod.rs
 @@ -2202,6 +2202,27 @@ impl Shell {
@@ -2312,7 +2500,7 @@ index be53df4..c75a2cd 100644
      pub fn element_for_surface<S>(&self, surface: &S) -> Option<&CosmicMapped>
      where
          CosmicSurface: PartialEq<S>,
-@@ -2444,6 +2465,12 @@ impl Shell {
+@@ -2444,6 +2465,13 @@ impl Shell {
                          .is_some_and(|state| state.lock().unwrap().is_animating())
                  })
              })
@@ -2322,6 +2510,7 @@ index be53df4..c75a2cd 100644
 +                    .and_then(|state| state.lock().unwrap().as_ref().map(|s| s.element()))
 +                    .is_some_and(|window| window.jelly.lock().unwrap().moving())
 +            })
++            || crate::backend::render::warp::panels_moving()
              || self.seats.iter().any(|seat| {
                  seat.user_data()
                      .get::<crate::backend::render::cursor::CursorState>()

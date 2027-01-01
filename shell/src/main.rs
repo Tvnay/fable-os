@@ -28,7 +28,7 @@ use cosmic_protocols::{
 use dnd::{Dnd, Drag};
 use draw::{Painter, Rect, Scene};
 use convert::{EDGE, Over};
-use panels::{Live, Ring, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, SLEEP, Ui, WIDGETS, Win, slider};
+use panels::{Live, Ring, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, NOTCH, SLEEP, Ui, WIDGETS, Win, slider};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -94,10 +94,14 @@ struct Panel {
     still: Option<(String, Vec<u8>)>,
     /// Of a dock: 0 when it is up, 1 when it is out of the way.
     hidden: f32,
+    /// Closed, but still on its way back into its button.
+    leaving: Option<Instant>,
 }
 
 /// Nobody reports when a panel nobody can see was drawn; after this long, go on without.
 const SLOW: Duration = Duration::from_millis(100);
+/// The window manager needs at most 0.8 seconds to squeeze a panel into its button.
+const LEAVE: Duration = Duration::from_millis(900);
 /// How long a file is held still before it can be converted.
 const HOLD: Duration = Duration::from_millis(450);
 /// Between two steps of the wave in the island.
@@ -314,8 +318,9 @@ fn main() {
             open: vec![],
             flash: None,
             big: false,
-            size: (104., 22.),
+            size: NOTCH,
             speed: (0., 0.),
+            lift: 0.,
             near: 0.,
             started: Instant::now(),
             light: vec![],
@@ -459,7 +464,12 @@ impl Shell {
             Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre | Kind::News => Layer::Top,
             Kind::Start | Kind::Menu | Kind::Ring | Kind::Name => Layer::Overlay,
         };
-        let name = format!("fable-{}", format!("{kind:?}").to_lowercase());
+        let mut name = format!("fable-{}", format!("{kind:?}").to_lowercase());
+        // The window manager squeezes it out of its button, and has to know where that is.
+        let bar = self.panels.iter().find(|p| p.kind == Kind::Bar && p.output == *output).filter(|_| kind == Kind::Centre);
+        if let Some((b, _)) = bar.and_then(|p| p.hits.iter().find(|h| h.1 == Act::Centre)) {
+            name += &format!(" {} {}", b.0 as i32, b.2 as i32);
+        }
         let layer = self.layers.create_layer_surface(&self.qh, surface, level, Some(name), Some(output));
         layer.set_anchor(match kind {
             Kind::Wallpaper | Kind::Outside => Anchor::all(),
@@ -475,11 +485,11 @@ impl Shell {
         if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu | Kind::Name) {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
-        let see_through = matches!(kind, Kind::Wallpaper | Kind::Desk | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
+        let see_through = matches!(kind, Kind::Wallpaper | Kind::Bar | Kind::Desk | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
         let glass = self.glass.as_ref().filter(|_| !see_through).map(|g| g.get_background_effect(layer.wl_surface(), &self.qh, Quiet));
         let SurfaceKind::Wlr(wlr) = layer.kind() else { return };
         let corners = self.corners.as_ref().filter(|_| !see_through).map(|c| c.get_corner_radius_layer(wlr, &self.qh, Quiet));
-        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None, hidden: 0. };
+        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None, hidden: 0., leaving: None };
         self.panels.push(p);
         self.settle(self.panels.len() - 1);
     }
@@ -678,7 +688,19 @@ impl Shell {
         {
             self.rename(file, &text);
         }
-        self.panels.retain(|p| p.kind != Kind::Outside && !was.contains(&p.kind));
+        self.panels.retain(|p| p.kind != Kind::Outside && (p.kind == Kind::Centre || !was.contains(&p.kind)));
+        for p in self.panels.iter_mut().filter(|p| p.kind == Kind::Centre && p.leaving.is_none()) {
+            p.leaving = Some(Instant::now());
+            p.layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Ok(none) = Region::new(&self.compositor) {
+                p.layer.wl_surface().set_input_region(Some(none.wl_region()));
+            }
+            p.layer.commit();
+            let _ = self.handle.insert_source(Timer::from_duration(LEAVE), |_, _, sh| {
+                sh.panels.retain(|p| p.leaving.is_none_or(|t| t.elapsed() < LEAVE));
+                TimeoutAction::Drop
+            });
+        }
         self.ui.sure = None;
         self.drag = None;
         self.dirty(&[Kind::Bar]);
@@ -710,7 +732,16 @@ impl Shell {
         for o in self.outputs.outputs().collect::<Vec<_>>() {
             self.add(Kind::Outside, &o);
         }
-        self.add(kind, &here);
+        // Opened again on its way out, it turns round.
+        let back = self.panels.iter_mut().find(|p| p.kind == kind && p.output == here && p.leaving.is_some());
+        if let Some(p) = back {
+            (p.leaving, p.dirty) = (None, true);
+            p.layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            p.layer.commit();
+        } else {
+            self.panels.retain(|p| p.leaving.is_none());
+            self.add(kind, &here);
+        }
         self.dirty(&[Kind::Bar]);
     }
 
@@ -1205,6 +1236,7 @@ impl Shell {
             }
             Act::Screenshot => {
                 self.close();
+                self.panels.retain(|p| p.leaving.is_none());
                 // The panel needs a moment to leave the screen.
                 let here = self.here.clone().or(self.main.clone());
                 let on = here.as_ref().map_or(0, number);
@@ -1386,6 +1418,10 @@ impl Shell {
         if moved {
             self.resize_dock();
         }
+        let loose = !self.ui.idle() as u8 as f32;
+        if toward(&mut self.ui.lift, loose, 14.) {
+            self.dirty(&[Kind::Island]);
+        }
         let goal = self.ui.island_goal();
         let ui = &mut self.ui;
         let still = |v: f32, s: f32, g: f32| (v - g).abs() < 0.3 && s.abs() < 4.;
@@ -1411,7 +1447,7 @@ impl Shell {
 
     fn flush(&mut self) {
         let mut due = vec![];
-        for (i, p) in self.panels.iter_mut().enumerate().filter(|(_, p)| p.ready && p.dirty && p.waiting.is_none_or(|w| w.elapsed() >= SLOW)) {
+        for (i, p) in self.panels.iter_mut().enumerate().filter(|(_, p)| p.ready && p.dirty && p.leaving.is_none() && p.waiting.is_none_or(|w| w.elapsed() >= SLOW)) {
             p.dirty = false;
             due.push(i);
         }
@@ -1483,7 +1519,7 @@ impl Shell {
             Kind::Menu => (14, 0, 0, 0),
             Kind::Ring => (EDGE as i32, 0, 0, 0),
             Kind::Name => (12, 0, 0, 0),
-            Kind::Island => ((self.ui.size.1 / 2.).min(30.) as i32, 0, 0, 0),
+            Kind::Island => (self.ui.island_corners().1 as i32, 0, 0, 0),
             _ => (28, 0, 0, 0),
         };
         let (gw, gh) = (w as i32 - 2 * side, h as i32 - top - below);
@@ -1500,7 +1536,8 @@ impl Shell {
         if let Some(c) = &p.corners {
             let r = radius.min(gw.min(gh) / 2) as u32;
             c.set_padding(top, side, below, side);
-            c.set_radius(r, r, r, r);
+            let upper = if kind == Kind::Island { r.min(self.ui.island_corners().0 as u32) } else { r };
+            c.set_radius(upper, upper, r, r);
         }
         // Clicks beside the island and above the dock belong to what is underneath.
         let own = match kind {
@@ -1539,7 +1576,7 @@ impl Shell {
         }
 
         if shaded {
-            self.dirty(&[Kind::Calendar, Kind::Weather]);
+            self.dirty(&[Kind::Bar, Kind::Calendar, Kind::Weather]);
         }
     }
 

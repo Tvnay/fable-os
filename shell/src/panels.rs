@@ -15,6 +15,8 @@ use std::{
 
 pub const BAR: f32 = 28.;
 pub const ISLAND: (f32, f32) = (400., 200.);
+/// The island while nothing happens.
+pub const NOTCH: (f32, f32) = (104., 25.);
 /// Room above and beside the dock for grown icons and names.
 pub const DOCK_TOP: f32 = 46.;
 pub const DOCK_SIDE: f32 = 40.;
@@ -231,6 +233,8 @@ pub struct Ui {
     pub big: bool,
     pub size: (f32, f32),
     pub speed: (f32, f32),
+    /// How far the island has come off the edge of the screen: 0 is a notch in it, 1 a pill of its own.
+    pub lift: f32,
     pub near: f32,
     pub started: Instant,
     /// Wallpaper brightness, 32 by 18 samples.
@@ -523,49 +527,55 @@ impl Ui {
     }
 
     fn bar(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
-        s.rect(Rect(0., 0., w, h), 0., "#1d1e23", 0.42);
+        // Nothing behind it: each side reads on the wallpaper it lies on.
+        let ink = self.ink(Rect(0., 0., 160., h));
+        s.halo = Some((if ink == "#ffffff" { "#000000" } else { "#ffffff" }, 0.22));
         let logo = Rect(8., 2., 28., h - 4.);
         if contains(ptr, logo) || self.open.contains(&Kind::Menu) && self.menu_at.1 < 60. {
-            s.rect(logo, 6., "#ffffff", 0.25);
+            s.rect(logo, 6., ink, 0.16);
         }
-        s.glyph("trident", 12., 4., 20., "#ffffff", 1.);
+        s.glyph("trident", 12., 4., 20., ink, 1.);
         s.hit(logo, Act::FableMenu);
         let active = self.wins.iter().find(|w| w.active && !w.minimised);
         let name = active.map_or("Desktop".into(), |w| self.apps.get(&w.app).map_or(&w.title, |a| &a.name).clone());
-        s.text(At::Left, 46., 18.7, 13., 700, "#ffffff", 1., &self.paint.fit(&name, 13., 700, 220.));
+        s.text(At::Left, 46., 18.7, 13., 700, ink, 1., &self.paint.fit(&name, 13., 700, 220.));
 
+        let ink = self.ink(Rect(w - 300., 0., 300., h));
+        s.halo = Some((if ink == "#ffffff" { "#000000" } else { "#ffffff" }, 0.22));
         let now = Now::get();
         let mut x = w - 14.;
         let when = format!("{}  {}", now.format(c"%a %-d %b"), now.clock());
         let ww = self.paint.width(&when, 13., 600);
         let r = Rect(x - ww - 6., 2., ww + 14., h - 4.);
         if contains(ptr, r) || self.open.contains(&Kind::News) {
-            s.rect(r, 6., "#ffffff", 0.25);
+            s.rect(r, 6., ink, 0.16);
         }
-        s.text(At::Right, x, 18.5, 13., 600, "#ffffff", 1., &when);
+        s.text(At::Right, x, 18.5, 13., 600, ink, 1., &when);
         if !self.news.is_empty() {
             s.rect(Rect(x + 3., 4., 6., 6.), 3., &self.accent, 1.);
         }
         s.hit(r, Act::News);
         x -= ww + 12. + 34.;
         let pill = Rect(x, 4., 34., 20.);
-        s.rect(pill, 10., "#ffffff", if contains(ptr, pill) || self.open.contains(&Kind::Centre) { 0.44 } else { 0.2 });
-        s.glyph("sliders", x + 10., 7., 14., "#ffffff", 1.);
+        if contains(ptr, pill) || self.open.contains(&Kind::Centre) {
+            s.rect(pill, 6., ink, 0.16);
+        }
+        s.glyph("sliders", x + 10., 7., 14., ink, 1.);
         s.hit(pill, Act::Centre);
         x -= 28.;
-        s.glyph("search", x, 6., 16., "#ffffff", if self.open.contains(&Kind::Start) { 1. } else { 0.9 });
+        s.glyph("search", x, 6., 16., ink, if self.open.contains(&Kind::Start) { 1. } else { 0.9 });
         s.hit(Rect(x - 5., 0., 26., h), Act::Start);
         x -= 27.;
-        s.glyph("wifi", x, 5.5, 17., "#ffffff", if self.sys.wifi { 1. } else { 0.4 });
+        s.glyph("wifi", x, 5.5, 17., ink, if self.sys.wifi { 1. } else { 0.4 });
         s.hit(Rect(x - 4., 0., 26., h), Act::Centre);
         if let Some((p, charging)) = self.power {
             let text = format!("{p}%");
             x -= 36.;
-            let _ = write!(s.svg, r##"<rect x="{x}.5" y="8.500" width="23" height="11" rx="3.500" fill="none" stroke="#fff" stroke-opacity=".6"/>"##, x = x.floor());
-            s.rect(Rect(x.floor() + 24.5, 12., 1.8, 4.), 0.9, "#ffffff", 0.6);
-            let fill = if charging { "#32d74b" } else if p <= 20 { "#ff453a" } else { "#ffffff" };
+            let _ = write!(s.svg, r##"<rect x="{x}.5" y="8.500" width="23" height="11" rx="3.500" fill="none" stroke="{ink}" stroke-opacity=".6"/>"##, x = x.floor());
+            s.rect(Rect(x.floor() + 24.5, 12., 1.8, 4.), 0.9, ink, 0.6);
+            let fill = if charging { "#32d74b" } else if p <= 20 { "#ff453a" } else { ink };
             s.rect(Rect(x.floor() + 2., 10., 20. * p as f32 / 100., 8.), 2., fill, 1.);
-            s.text(At::Right, x - 6., 18.3, 12., 600, "#ffffff", 1., &text);
+            s.text(At::Right, x - 6., 18.3, 12., 600, ink, 1., &text);
         }
     }
 
@@ -626,12 +636,17 @@ impl Ui {
         self.wins.iter().any(|w| w.fullscreen && w.active && w.on == self.on)
     }
     /// The size the island is heading for.
+    /// Nothing to show: the island goes back into the edge of the screen.
+    pub fn idle(&self) -> bool {
+        self.flash.is_none() && !self.big && matches!(self.live(), Live::Nothing)
+    }
     pub fn island_goal(&self) -> (f32, f32) {
         match &self.flash {
             Some((Flash::Note(n), _)) => (360., if buttons(n).next().is_some() { CARD + ROW } else { CARD }),
             Some(_) => (236., 34.),
             None if self.big && self.media.is_some() => (350., 192.),
             None if self.big => (290., 128.),
+            None if self.idle() => NOTCH,
             None => (
                 match self.live() {
                     Live::Call => 200.,
@@ -644,7 +659,12 @@ impl Ui {
         }
     }
     pub fn island_rect(&self) -> Rect {
-        Rect((ISLAND.0 - self.size.0) / 2., 3., self.size.0, self.size.1)
+        Rect((ISLAND.0 - self.size.0) / 2., 3. * self.lift, self.size.0, self.size.1)
+    }
+    /// The radius of its upper and of its lower corners.
+    pub fn island_corners(&self) -> (f32, f32) {
+        let round = (self.size.1 / 2.).min(30.);
+        (round * self.lift, 10. + (round - 10.) * self.lift)
     }
 
     fn island(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {
@@ -655,11 +675,14 @@ impl Ui {
             return s.panes.push(Rect(0., 0., 0., 0.));
         }
         if !self.style.glass.is_empty() {
-            r = Rect(r.0.round(), r.1, r.2.round(), r.3.round());
+            r = Rect(r.0.round(), r.1.round(), r.2.round(), r.3.round());
             s.panes.push(r);
         }
         let Rect(_, y, w, h) = r;
-        s.rect(r, (h / 2.).min(30.), "#000000", self.style.dark);
+        let (top, low) = self.island_corners();
+        // The frame runs into the notch in a small curve; glass has to end at its straight sides.
+        let flare = if self.style.glass.is_empty() { 7. * (1. - 3. * self.lift).max(0.) } else { 0. };
+        let _ = write!(s.svg, r##"<path d="{}" fill-opacity="{}"/>"##, notch(r, top, low, flare), self.style.dark);
         if self.style.dark < 0.6 {
             s.halo = Some(("#000000", 0.45));
         }
@@ -1217,6 +1240,16 @@ pub fn slider(act: &Act) -> Rect {
     Rect(56., if *act == Act::Bright { 286. } else { 338. }, 218., 44.)
 }
 
+/// A box with its own radius above and below, or with a hollow curve out to both sides above.
+fn notch(Rect(x, y, w, h): Rect, top: f32, low: f32, flare: f32) -> String {
+    let (r, b, turn) = (x + w, y + h, (flare > 0.) as u8);
+    let (from, to, c) = if turn == 1 { (x - flare, r + flare, flare) } else { (x + top, r - top, top) };
+    let (shoulder, hip) = (y + c, b - low);
+    format!(
+        "M{from} {y}A{c} {c} 0 0 {turn} {x} {shoulder}V{hip}A{low} {low} 0 0 0 {} {b}H{}A{low} {low} 0 0 0 {r} {hip}V{shoulder}A{c} {c} 0 0 {turn} {to} {y}Z",
+        x + low, r - low
+    )
+}
 fn clock(s: &mut Scene<Act>, (w, h): (f32, f32)) {
     let now = Now::get();
     let (c, d) = ((w / 2., h / 2.), w.min(h) - 22.);
@@ -1267,6 +1300,12 @@ mod tests {
         let beside = spot(Some((310., 300.)), &[Rect(300., 300., DESK.0, DESK.1)], screen, deep).unwrap();
         assert!((beside.0 - 310.).hypot(beside.1 - 300.) < 110. && beside != (310., 300.), "{beside:?}");
         assert_eq!(spot(None, &[Rect(0., 0., 1366., 768.)], screen, deep), None);
+    }
+    #[test]
+    fn the_notch_runs_into_the_frame() {
+        let r = Rect(100., 0., 104., 25.);
+        assert_eq!(notch(r, 0., 10., 7.), "M93 0A7 7 0 0 1 100 7V15A10 10 0 0 0 110 25H194A10 10 0 0 0 204 15V7A7 7 0 0 1 211 0Z");
+        assert_eq!(notch(r, 11., 11., 0.), "M111 0A11 11 0 0 0 100 11V14A11 11 0 0 0 111 25H193A11 11 0 0 0 204 14V11A11 11 0 0 0 193 0Z");
     }
     #[test]
     fn counts_and_places() {
