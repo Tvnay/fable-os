@@ -16,11 +16,14 @@ use zbus::{blocking::Connection, zvariant::OwnedValue};
 pub use crate::hw::{Mode, battery};
 pub use crate::now::{Now, until_next_minute};
 use crate::hw::{backlight, mode, out, set_bright, set_mode};
+use crate::radio;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub wifi: bool,
     pub ssid: String,
+    /// On its way into a network.
+    pub joining: bool,
     pub bluetooth: bool,
     pub device: String,
     pub volume: f32,
@@ -85,6 +88,84 @@ pub enum Msg {
     Drag(crate::dnd::Drag),
     /// Something in the desktop folder changed.
     Desk,
+    /// The networks (or with true the devices) in reach, and whether the search for them is over.
+    Reach(bool, Vec<Row>, bool),
+    /// What came of a click on one of them.
+    Joined(Row, Result<String, String>),
+}
+
+/// A network or device in the lists of the control centre.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// The name of a network, the address of a device.
+    pub id: String,
+    pub name: String,
+    pub note: String,
+    pub how: How,
+}
+/// What a click on it does.
+#[derive(Clone, Debug, PartialEq)]
+pub enum How {
+    /// With the id of the saved connection.
+    Up(String),
+    Down(String),
+    Open,
+    Password,
+    /// Wants a user name too, which Fable Settings asks for.
+    Work,
+    Device(&'static str),
+}
+
+pub fn reach(blue: bool) -> Vec<Row> {
+    if blue {
+        let mut l = radio::devices();
+        l.sort_by_key(|d| (!d.connected, !d.paired));
+        let row = |d: radio::Device| {
+            let (note, how) = if d.connected { ("Connected", "disconnect") } else if d.paired { ("", "connect") } else { ("New", "pair") };
+            let note = d.charge.map_or(note.into(), |c| format!("{note} {c} %"));
+            Row { id: d.mac, name: d.name, note, how: How::Device(how) }
+        };
+        return l.into_iter().map(row).collect();
+    }
+    let row = |(n, id): (radio::Net, Option<String>)| {
+        let (note, how) = match id {
+            Some(id) if n.active => ("Connected", How::Down(id)),
+            Some(id) => ("Saved", How::Up(id)),
+            None if n.security.is_empty() => ("Open", How::Open),
+            None if n.security.contains("802.1X") => ("", How::Work),
+            None => ("", How::Password),
+        };
+        Row { id: n.ssid.clone(), name: n.ssid, note: note.into(), how }
+    };
+    radio::nets().into_iter().map(row).collect()
+}
+
+/// Searches for a few seconds.
+pub fn search(blue: bool) {
+    if blue {
+        let _ = radio::run(&["bluetoothctl", "--timeout", "8", "scan", "on"]);
+    } else {
+        let _ = radio::run(&["nmcli", "dev", "wifi", "rescan"]);
+        std::thread::sleep(Duration::from_secs(3));
+    }
+}
+
+pub fn join(row: &Row, password: &str) -> Result<String, String> {
+    match &row.how {
+        How::Up(id) => radio::run(&["nmcli", "--wait", "30", "con", "up", "uuid", id]),
+        How::Down(id) => radio::run(&["nmcli", "con", "down", "uuid", id]),
+        How::Open => radio::run(&["nmcli", "--wait", "30", "dev", "wifi", "connect", &row.id]),
+        How::Password => radio::connect(&Connection::system().map_err(|e| e.to_string())?, &row.id, radio::Login { password, ..Default::default() }),
+        How::Work => Ok(String::new()),
+        How::Device("pair") => {
+            // Headphones, speakers and mice need no code. Others are paired in Fable Settings, which can show one.
+            let pair = radio::run(&["bluetoothctl", "--agent", "NoInputNoOutput", "--timeout", "30", "pair", &row.id]);
+            pair.map_err(|_| "Pairing did not work. Try it in Settings.")?;
+            let _ = radio::run(&["bluetoothctl", "trust", &row.id]);
+            radio::run(&["bluetoothctl", "connect", &row.id])
+        }
+        How::Device(what) => radio::run(&["bluetoothctl", what, &row.id]).map_err(|_| "It did not answer. Is it on and close by?".into()),
+    }
 }
 
 pub enum Do {
@@ -112,6 +193,7 @@ fn status(system: Option<&Connection>) -> Status {
     let ssid = out("nmcli -t -f ACTIVE,SSID dev wifi list --rescan no");
     Status {
         wifi: out("nmcli -t -f WIFI g") == "enabled",
+        joining: out("nmcli -t -f TYPE,STATE dev").contains("wifi:connecting"),
         ssid: ssid.lines().find_map(|l| l.strip_prefix("yes:")).unwrap_or("").replace("\\:", ":"),
         bluetooth: blue("bluetoothctl show").contains("Powered: yes"),
         device: blue("bluetoothctl devices Connected").lines().next().and_then(|l| l.splitn(3, ' ').nth(2)).unwrap_or("").into(),
@@ -287,6 +369,75 @@ fn media(c: &Connection) -> Option<Media> {
     found.into_iter().next()
 }
 
+/// Joining a network or finding headphones takes seconds, so the answer to a click comes too early to show it.
+fn watch_radios(to: mpsc::Sender<Do>) {
+    let Ok(c) = Connection::system() else { return };
+    let (ping, pings) = mpsc::channel();
+    let rule = |path: &str, whole: bool| {
+        let b = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).interface("org.freedesktop.DBus.Properties")?.member("PropertiesChanged")?;
+        zbus::Result::Ok(if whole { b.path_namespace(path.to_owned())? } else { b.path(path.to_owned())? }.build())
+    };
+    // Below the path of NetworkManager every access point reports its strength all the time.
+    for rule in [rule("/org/freedesktop/NetworkManager", false), rule("/org/bluez", true)].into_iter().flatten() {
+        let (c, ping) = (c.clone(), ping.clone());
+        std::thread::spawn(move || {
+            let Ok(it) = zbus::blocking::MessageIterator::for_match_rule(rule, &c, None) else { return };
+            for m in it.flatten() {
+                let body = m.body();
+                let Ok((_, new, _)) = body.deserialize::<(&str, HashMap<&str, zbus::zvariant::Value>, Vec<&str>)>() else { continue };
+                let tells = ["State", "ActiveConnections", "WirelessEnabled", "Powered", "Connected"].iter().any(|k| new.contains_key(k));
+                if tells && ping.send(()).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+    while pings.recv().is_ok() {
+        std::thread::sleep(Duration::from_millis(250));
+        pings.try_iter().for_each(drop);
+        if to.send(Do::Look).is_err() {
+            return;
+        }
+    }
+}
+
+/// Asks once for every program that other devices cannot reach because of the firewall.
+fn watch_doors() {
+    const FILE: &str = "firewall-asked";
+    let mut asked = crate::apps::list(FILE).unwrap_or_default();
+    loop {
+        std::thread::sleep(Duration::from_secs(15));
+        if !crate::doors::on() {
+            continue;
+        }
+        for (name, ports) in crate::doors::kept_out() {
+            if asked.contains(&name) {
+                continue;
+            }
+            asked.push(name.clone());
+            // On its own, so that a question nobody answers does not hold up the next one.
+            std::thread::spawn(move || {
+                let body = "The firewall keeps them away. Allow it only when you know why it asks.";
+                let title = format!("May other devices reach {name}?");
+                let answer = crate::radio::run_for(600, &["notify-send", "-a", "Fable Firewall", "-i", "fable-firewall", "-A", "yes=Allow", "-A", "no=Keep away", &title, body]);
+                match answer.as_deref() {
+                    Ok("yes") => {
+                        if let Err(e) = crate::doors::open(&ports, &name) {
+                            drop(crate::radio::run(&["notify-send", "-a", "Fable Firewall", "-i", "fable-firewall", "The firewall was not changed", &e]));
+                        }
+                    }
+                    Ok("no") => {}
+                    // Nobody saw it; ask again after the next login.
+                    _ => return,
+                }
+                let mut known = crate::apps::list(FILE).unwrap_or_default();
+                known.push(name);
+                crate::apps::save(FILE, &known);
+            });
+        }
+    }
+}
+
 fn watch_media(c: Connection, tx: Sender<Msg>) {
     let (ping, pings) = mpsc::channel();
     let players = zbus::MatchRule::builder().msg_type(zbus::message::Type::Signal).path("/org/mpris/MediaPlayer2").map(|b| b.build());
@@ -331,7 +482,9 @@ fn sound(plays: &str, listens: &str) -> Sound {
                 let meter = text("stream.monitor") == "true" || text("stream.capture.sink") == "true" || text("media.name").to_lowercase().contains("peak detect");
                 let event = text("media.role") == "event";
                 let name = [text("application.name"), text("node.name")].into_iter().find(|n| !n.is_empty())?;
-                (!meter && !event).then(|| (text("application.process.binary"), name))
+                // The filter for a clear voice listens whenever an app does; the app is in the list too.
+                let filter = text("node.name").starts_with("fable_microphone");
+                (!meter && !event && !filter).then(|| (text("application.process.binary"), name))
             })
             .collect()
     };
@@ -447,6 +600,9 @@ pub fn start(tx: Sender<Msg>) -> mpsc::Sender<Do> {
     }
     let t = tx.clone();
     std::thread::spawn(move || watch_sound(t));
+    let t = to.clone();
+    std::thread::spawn(move || watch_radios(t));
+    std::thread::spawn(watch_doors);
     let t = tx.clone();
     let _ = WEATHER.set(std::thread::spawn(move || watch_weather(t)).thread().clone());
     std::thread::spawn(move || worker(rx, tx, session));

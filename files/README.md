@@ -20,11 +20,15 @@ Hold a file still for half a second and a ring opens around it with everything i
 
 The field at the bottom takes a folder to go to, or a command to run in the folder on screen.
 
+## Phones
+
+Plug an Android phone in, unlock it and choose “File transfer” on it: it appears in the sidebar like a USB stick. The arrow beside its name says when the cable can come out. [mtp-mount](https://crates.io/crates/mtp-mount), also in Rust, shows it as a folder, so other programs can open and save files there too. Phones have no trash: deleting there is forever, and Files asks first.
+
 ## How it looks after your files
 
 - Nothing is overwritten. When a name is taken you choose: keep both, replace, or skip. Replace moves the old one to the trash.
 - A copy grows under a hidden name and appears only when it is complete, so a cancelled copy leaves nothing half done.
-- Moving to another drive removes the original only after the whole copy is there.
+- Moving to another drive removes the original only after the whole copy is there. For a phone, Files asks it for the size of every file first.
 
 `cargo test` checks all of this on real files in a temporary folder.
 
@@ -36,4 +40,4 @@ prints each chosen path followed by a zero byte. Without a choice it prints noth
 
 ## Not there yet
 
-Converting iPhone photos (HEIC) and PDFs to documents, previews of pictures, phones, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.
+Converting iPhone photos (HEIC) and PDFs to documents, previews of pictures, network folders, own favourites in the sidebar, and a search through subfolders. Labels use the same tags as KDE's Dolphin.

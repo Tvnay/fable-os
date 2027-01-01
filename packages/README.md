@@ -4,13 +4,14 @@
 | --- | --- |
 | `fable-session` | Fable OS as its own entry on the login screen: window manager, shell, lock screen and power modes, all in Rust |
 | `fable-files` | Fable Files, the file manager |
-| `fable-settings` | Fable Settings |
+| `fable-settings` | Fable Settings, with Fable Firewall and Fable Partition Manager |
 | `fable-boot` | The GRUB menu and the loading screen. Installing it changes nothing at startup until you switch it on, see [`boot/`](../boot/). |
 | `fable-terminal` | Trident, the terminal |
 | `fable-apps` | Viewer, player, text editor, calculator, system monitor and tour, see [`apps/`](../apps/) |
 | `fable-notes` | Fable Notes and sticky notes |
 | `fable-login` | The login page. Installing it switches nothing on, see [`shell/`](../shell/#login-page). |
-| `fable-release` | The name and the services of Fable OS. Only for the image, see [`release/`](../release/). |
+| `fable-name` | Lets the system call itself Fable OS, also after updates, see [`release/`](../release/) |
+| `fable-release` | The services and the start menu of Fable OS. Only for the image, see [`release/`](../release/). |
 | `fable-tuning` | Settings for memory, sound priority and shutting down: compressed memory instead of a swap partition, one program closes instead of the whole computer freezing, and a program that does not answer holds up shutting down for 10 seconds at most. |
 | `fable-live` | The installer and what the USB stick needs. Only for the image, see [`installer/`](../installer/). |
 | `fable-art` | The icons, wallpaper and colours both desktops share |

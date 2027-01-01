@@ -9,13 +9,13 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | [`shell/`](shell/) | Fable's own bar, dock, Dynamic Island, Start menu, control centre, widgets and notifications, in Rust | Arch and Arch-based systems, as a separate login |
 | [`wm/`](wm/) | The window manager under it, in Rust: cosmic-comp with the glass lens and Mac-style window buttons, jelly windows and animations | Same |
 | [`desktop/`](desktop/) | The same look for people who stay on KDE Plasma: top bar, dock, Start menu, control centre, widgets, icons and a KWin lens that really bends what is behind the glass | KDE Plasma 6, any distro |
-| [`files/`](files/) | Fable Files, the file manager, in Rust | Any Linux with Wayland |
+| [`files/`](files/) | Fable Files, the file manager, in Rust. Phones on a cable too | Any Linux with Wayland |
 | [`terminal/`](terminal/) | Trident, the terminal, in Rust | Any Linux with Wayland |
 | [`apps/`](apps/) | Viewer, music and video player, text editor, calculator, system monitor and the first tour, in Rust | Any Linux with Wayland |
 | [`notes/`](notes/) | Fable Notes and sticky notes, in Rust | Any Linux with Wayland |
 | [`connekt/`](connekt/) | Fab Connekt, in Rust: files, clipboard, notifications, calls and music between phone and computer. Speaks KDE Connect's protocol, so the KDE Connect app on the phone works with it | Any Linux with Wayland |
 | [`wallet/`](wallet/) | Fable Wallet, in Rust: keeps the passwords of browsers and other programs, encrypted, and opens with the login. Takes over what is in KDE's wallet | The Fable session with Fable's login page |
-| [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates | The Fable session |
+| [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates, with Fable Firewall and Fable Partition Manager | The Fable session |
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
 | [`packages/`](packages/) | All of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | Arch. Install `brave-bin` from the AUR first |

@@ -4,7 +4,7 @@ use crate::{
     convert::{EDGE, Over, over, part},
     draw::{Art, At, Look, Painter, Rect, Scene, Wave},
     ops::{Item, decode, icons_of},
-    sys::{Media, Mode, Note, Now, Sound, Status, Weather},
+    sys::{How, Media, Mode, Note, Now, Row, Sound, Status, Weather},
 };
 use std::{
     collections::HashMap,
@@ -32,6 +32,9 @@ pub const NEWS: f32 = 340.;
 const CARD: f32 = 66.;
 const ROW: f32 = 34.;
 pub const MENU_WIDTH: f32 = 214.;
+pub const REACH_WIDTH: f32 = 272.;
+/// shortcut: shows only the first ones, scroll when somebody misses a network that Settings lists.
+const REACH: usize = 9;
 const GAP: f32 = 11.;
 const GOLD: &str = "#f5c84c";
 const GREEN: &str = "#32d74b";
@@ -64,6 +67,8 @@ pub enum Kind {
     Ring,
     /// The field for the name of a file on the desktop.
     Name,
+    /// The networks or Bluetooth devices, under their control in the control centre.
+    Reach,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -96,6 +101,8 @@ pub enum Act {
     Screenshot,
     Wifi,
     Bluetooth,
+    /// Connects to this network or device, or leaves it.
+    Join(String),
     Focus,
     Mode(Mode),
     Mute,
@@ -110,6 +117,20 @@ pub enum Act {
     ClearNews,
     /// Starts a timer or adds this many minutes to it; 0 stops it.
     Timer(u32),
+}
+
+/// What the list of networks (or with `blue` of devices) shows.
+#[derive(Default)]
+pub struct Reach {
+    pub blue: bool,
+    pub rows: Vec<Row>,
+    pub searched: bool,
+    /// The one that was clicked and has not answered.
+    pub busy: Option<String>,
+    /// The network that wants a password, and what is typed.
+    pub field: Option<(String, String)>,
+    /// What went wrong.
+    pub said: String,
 }
 
 pub struct Win {
@@ -220,6 +241,7 @@ pub struct Ui {
     pub sel: Option<usize>,
     pub scroll: usize,
     pub menu: Vec<(String, Act)>,
+    pub reach: Option<Reach>,
     pub menu_at: (f32, f32),
     /// The power action waiting for its second click.
     pub sure: Option<&'static str>,
@@ -300,6 +322,13 @@ impl Ui {
     }
     pub fn centre_height(&self) -> f32 {
         CENTRE.1 + if self.sys.phone.is_some() { PHONE } else { 0. }
+    }
+    /// Where the list goes: its top under the control, and its height.
+    pub fn reach_place(&self) -> (f32, f32) {
+        let Some(r) = &self.reach else { return (0., 1.) };
+        let rows = r.rows.len().clamp(1, REACH) as f32 * 28.;
+        let (field, said) = (if r.field.is_some() { 34. } else { 0. }, if r.said.is_empty() { 0. } else { 20. });
+        (BAR + 8. + if r.blue { 150. } else { 80. }, 34. + rows + field + said + 9. + 28. + 6.)
     }
     pub fn menu_height(&self) -> f32 {
         12. + self.menu.iter().map(|m| if m.0.is_empty() { 9. } else { 28. }).sum::<f32>()
@@ -408,6 +437,7 @@ impl Ui {
             Kind::Menu => self.popup(&mut s, ptr),
             Kind::Ring => self.ring(&mut s),
             Kind::Name => self.name(&mut s, size),
+            Kind::Reach => self.reach(&mut s, size, ptr),
         }
         s
     }
@@ -1129,7 +1159,7 @@ impl Ui {
             s.text(At::Left, r.0 + 53., my - 2.5, 12., 700, ink, 1., &ui.paint.fit(title, 12., 700, room));
             s.text(At::Left, r.0 + 53., my + 12., 11., 500, ink, 1., &ui.paint.fit(detail, 11., 500, room));
         };
-        let net = if !sys.wifi { "Off" } else if sys.ssid.is_empty() { "Not connected" } else { &sys.ssid };
+        let net = if !sys.wifi { "Off" } else if sys.joining { "Connecting…" } else if sys.ssid.is_empty() { "Not connected" } else { &sys.ssid };
         words(self, s, Rect(14., 14., 136., 62.), sys.wifi, "wifi", "Wi-Fi", net, Act::Wifi);
         let blue = if !sys.bluetooth { "Off" } else if sys.device.is_empty() { "On" } else { &sys.device };
         words(self, s, Rect(14., 84., 136., 62.), sys.bluetooth, "bluetooth", "Bluetooth", blue, Act::Bluetooth);
@@ -1182,6 +1212,72 @@ impl Ui {
         if let Some((name, charge)) = &sys.phone {
             words(self, s, Rect(14., CENTRE.1 - 6., 280., 56.), true, "phone", name, charge, Act::Run("exec fab-connekt"));
         }
+    }
+
+    fn reach(&mut self, s: &mut Scene<Act>, (w, h): (f32, f32), ptr: Option<(f32, f32)>) {
+        let Some(l) = self.reach.take() else { return };
+        s.rect(Rect(0., 0., w, h), 14., "#17181d", 0.5);
+        let on = if l.blue { self.sys.bluetooth } else { self.sys.wifi };
+        s.text(At::Left, 18., 23., 13., 700, "#ffffff", 1., if l.blue { "Bluetooth" } else { "Wi-Fi" });
+        if on && !l.searched {
+            s.text(At::Right, w - 18., 22.5, 11., 500, "#ffffff", 0.7, "Searching…");
+        }
+        let mut y = 34.;
+        let hover = |s: &mut Scene<Act>, r: Rect, accent: &str| {
+            if contains(ptr, r) {
+                s.rect(r, 9., accent, 0.9);
+            }
+        };
+        if !on {
+            let r = Rect(6., y, w - 12., 28.);
+            hover(s, r, &self.accent);
+            s.text(At::Left, 18., y + 18.7, 13., 500, "#ffffff", 1., "Turn On");
+            s.hit(r, if l.blue { Act::Bluetooth } else { Act::Wifi });
+            y += 28.;
+        } else if l.rows.is_empty() {
+            s.text(At::Left, 18., y + 18.7, 13., 500, "#ffffff", 0.7, if l.searched { "Nothing found" } else { "Looking around…" });
+            y += 28.;
+        }
+        for row in l.rows.iter().take(if on { REACH } else { 0 }) {
+            let r = Rect(6., y, w - 12., 28.);
+            hover(s, r, &self.accent);
+            s.glyph(if l.blue { "bluetooth" } else { "wifi" }, 15., y + 6.5, 15., "#ffffff", if row.note.starts_with("Connected") { 1. } else { 0.6 });
+            let busy = l.busy.as_ref() == Some(&row.id);
+            let note = if busy { "One moment…" } else { &row.note };
+            let wide = if row.how == How::Password && !busy { 14. } else { self.paint.width(note, 11., 500) };
+            if row.how == How::Password && !busy {
+                s.glyph("lock", w - 32., y + 7.5, 13., "#ffffff", 0.7);
+            } else {
+                s.text(At::Right, w - 18., y + 18.2, 11., 500, "#ffffff", 0.8, note);
+            }
+            s.text(At::Left, 38., y + 18.7, 13., if row.note.starts_with("Connected") { 700 } else { 500 }, "#ffffff", 1., &self.paint.fit(&row.name, 13., 500, w - 38. - 26. - wide));
+            s.hit(r, Act::Join(row.id.clone()));
+            y += 28.;
+            if let Some((_, typed)) = l.field.as_ref().filter(|f| f.0 == row.id) {
+                s.rect(Rect(14., y + 2., w - 28., 28.), 8., "#000000", 0.45);
+                // The end stays in sight while typing.
+                let dots: String = typed.chars().take(28).map(|_| '•').collect();
+                let wide = self.paint.width(&dots, 13., 500);
+                if typed.is_empty() {
+                    s.text(At::Left, 26., y + 20.5, 12., 500, "#ffffff", 0.6, "Password, then Enter");
+                } else {
+                    s.text(At::Left, 24., y + 20.7, 13., 500, "#ffffff", 1., &dots);
+                }
+                s.rect(Rect(23. + wide, y + 8., 1.5, 16.), 0.7, GOLD, 1.);
+                s.hit(Rect(14., y + 2., w - 28., 28.), Act::Nothing);
+                y += 34.;
+            }
+        }
+        if !l.said.is_empty() {
+            s.text(At::Left, 18., y + 13.5, 11., 600, "#ffb4ad", 1., &self.paint.fit(&l.said, 11., 600, w - 36.));
+            y += 20.;
+        }
+        s.rect(Rect(14., y + 4., w - 28., 1.), 0., "#ffffff", 0.2);
+        let r = Rect(6., y + 9., w - 12., 28.);
+        hover(s, r, &self.accent);
+        s.text(At::Left, 18., r.1 + 18.7, 13., 500, "#ffffff", 1., if l.blue { "Bluetooth Settings…" } else { "Wi-Fi Settings…" });
+        s.hit(r, Act::Run(if l.blue { "exec fable-settings bluetooth" } else { "exec fable-settings wifi" }));
+        self.reach = Some(l);
     }
 
     fn popup(&mut self, s: &mut Scene<Act>, ptr: Option<(f32, f32)>) {

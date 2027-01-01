@@ -27,7 +27,6 @@ brave-bin
 libreoffice-fresh
 thunderbird
 unrar 7zip
-gvfs-mtp
 simple-scan snapshot
 fish fastfetch nano git
 

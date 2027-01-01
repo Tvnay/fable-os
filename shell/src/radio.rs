@@ -1,7 +1,18 @@
-//! Wi-Fi networks. Passwords go to NetworkManager over the system bus, never through a command line.
-use crate::pages::{Done, run};
-use std::{collections::HashMap, time::{Duration, Instant}};
+//! Wi-Fi networks and Bluetooth devices. Fable Settings compiles this file too.
+//! Passwords go to NetworkManager over the system bus, never through a command line.
+use std::{collections::HashMap, process::{Command, Stdio}, time::{Duration, Instant}};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{OwnedObjectPath, Value}};
+
+pub type Done = Result<String, String>;
+
+pub fn run(args: &[&str]) -> Done { run_for(40, args) }
+pub fn run_for(seconds: u32, args: &[&str]) -> Done {
+    let o = Command::new("timeout").arg(seconds.to_string()).args(args).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", args[0]))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+    if o.status.success() { return Ok(text(&o.stdout)) }
+    let why = [text(&o.stderr), text(&o.stdout)].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| format!("{} did not work", args[0]));
+    Err(why.lines().last().unwrap_or("").trim_start_matches("Error: ").into())
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Net { pub active: bool, pub signal: u8, pub security: String, pub ssid: String }
@@ -19,8 +30,30 @@ pub fn parse(text: &str) -> Vec<Net> {
     l.retain(|n| seen.insert(n.ssid.clone()));
     l
 }
+/// The networks in reach, each with the id of its connection if it was used before.
+pub fn nets() -> Vec<(Net, Option<String>)> {
+    let known = known();
+    let nets = parse(&run(&["nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list", "--rescan", "no"]).unwrap_or_default());
+    nets.into_iter().map(|n| { let id = known.iter().find(|k| k.1 == n.ssid).map(|k| k.0.clone()); (n, id) }).collect()
+}
+
+pub struct Device { pub mac: String, pub name: String, pub paired: bool, pub connected: bool, pub charge: Option<String> }
+/// Bluetooth devices: the paired ones, and nearby ones that say a name.
+pub fn devices() -> Vec<Device> {
+    let l = run(&["bluetoothctl", "devices"]).unwrap_or_default();
+    l.lines().filter_map(|l| {
+        let (mac, name) = l.strip_prefix("Device ")?.split_once(' ')?;
+        let i = run(&["bluetoothctl", "info", mac]).unwrap_or_default();
+        let is = |k: &str| i.contains(&format!("{k}: yes"));
+        let paired = is("Paired") || is("Trusted");
+        let charge = i.lines().find_map(|l| l.trim().strip_prefix("Battery Percentage:")?.split(['(', ')']).nth(1)).map(str::to_owned);
+        // Without a name it is only noise.
+        (paired || name.replace('-', ":") != mac).then(|| Device { mac: mac.into(), name: name.into(), paired, connected: is("Connected"), charge })
+    }).collect()
+}
+
 /// Id and network name of every saved Wi-Fi connection.
-pub fn known() -> Vec<(String, String)> {
+fn known() -> Vec<(String, String)> {
     let l = run(&["nmcli", "-t", "-f", "UUID,TYPE", "con", "show"]).unwrap_or_default();
     l.lines().filter_map(|l| l.strip_suffix(":802-11-wireless")).filter_map(|id| Some((id.to_owned(), plain(&run(&["nmcli", "-g", "802-11-wireless.ssid", "con", "show", id]).ok()?)))).collect()
 }

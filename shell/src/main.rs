@@ -5,6 +5,8 @@ mod apps;
 mod convert;
 #[allow(dead_code)] // Fable Files uses the rest
 mod dnd;
+#[allow(dead_code)] // Fable Settings uses the rest of it
+mod doors;
 mod draw;
 mod hw;
 mod now;
@@ -12,6 +14,7 @@ mod now;
 #[path = "../../files/src/ops.rs"]
 mod ops;
 mod panels;
+mod radio;
 mod sys;
 #[allow(dead_code)] // the apps use the rest
 mod theme;
@@ -28,7 +31,7 @@ use cosmic_protocols::{
 use dnd::{Dnd, Drag};
 use draw::{Painter, Rect, Scene};
 use convert::{EDGE, Over};
-use panels::{Live, Ring, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, NOTCH, SLEEP, Ui, WIDGETS, Win, slider};
+use panels::{Live, Ring, Style, Act, BAR, CENTRE, DESK, DOCK_GAP, DOCK_SIDE, DOCK_TOP, Flash, ISLAND, Kind, LOCK, MENU_WIDTH, NOTCH, Reach, SLEEP, Ui, WIDGETS, Win, slider};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, FrameCallbackData, Region},
     delegate_dispatch2, delegate_registry,
@@ -74,7 +77,7 @@ use std::{
     sync::{atomic::AtomicBool, mpsc::Sender},
     time::{Duration, Instant},
 };
-use sys::{Do, Media, Msg, Note, Now, Status, Weather};
+use sys::{Do, How, Media, Msg, Note, Now, Row, Status, Weather};
 
 struct Panel {
     kind: Kind,
@@ -94,6 +97,8 @@ struct Panel {
     still: Option<(String, Vec<u8>)>,
     /// Of a dock: 0 when it is up, 1 when it is out of the way.
     hidden: f32,
+    /// When it was first drawn.
+    shown: Option<Instant>,
     /// Closed, but still on its way back into its button.
     leaving: Option<Instant>,
 }
@@ -102,6 +107,8 @@ struct Panel {
 const SLOW: Duration = Duration::from_millis(100);
 /// The window manager needs at most 0.8 seconds to squeeze a panel into its button.
 const LEAVE: Duration = Duration::from_millis(900);
+/// How long it pours out of its button.
+const OPENING: Duration = Duration::from_millis(500);
 /// How long a file is held still before it can be converted.
 const HOLD: Duration = Duration::from_millis(450);
 /// Between two steps of the wave in the island.
@@ -310,6 +317,7 @@ fn main() {
             sel: None,
             scroll: 0,
             menu: vec![],
+            reach: None,
             menu_at: (0., 0.),
             sure: None,
             quiet: apps::setting("focus") == "on",
@@ -417,6 +425,10 @@ impl Shell {
             }
             Kind::Centre => (w - CENTRE.0 - 10., BAR + 8., CENTRE.0, self.ui.centre_height()),
             Kind::News => (w - panels::NEWS - 10., BAR + 8., panels::NEWS, self.ui.news_height()),
+            Kind::Reach => {
+                let (y, rh) = self.ui.reach_place();
+                (w - CENTRE.0 + 4., y.min(h - rh - 4.), panels::REACH_WIDTH, rh)
+            }
             Kind::Ring => {
                 let (x, y) = self.ui.ring.as_ref().map_or((0., 0.), |r| r.middle((w, h)));
                 (x - EDGE, y - EDGE, 2. * EDGE, 2. * EDGE)
@@ -462,7 +474,7 @@ impl Shell {
             // Panels on the top level get clear glass, the ones above it frosted glass.
             Kind::Island if self.ui.style.glass == "frosted" => Layer::Overlay,
             Kind::Bar | Kind::Dock | Kind::Island | Kind::Outside | Kind::Centre | Kind::News => Layer::Top,
-            Kind::Start | Kind::Menu | Kind::Ring | Kind::Name => Layer::Overlay,
+            Kind::Start | Kind::Menu | Kind::Ring | Kind::Name | Kind::Reach => Layer::Overlay,
         };
         let mut name = format!("fable-{}", format!("{kind:?}").to_lowercase());
         // The window manager squeezes it out of its button, and has to know where that is.
@@ -482,14 +494,14 @@ impl Shell {
             Kind::Outside => 0,
             _ => -1,
         });
-        if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu | Kind::Name) {
+        if matches!(kind, Kind::Start | Kind::Centre | Kind::News | Kind::Menu | Kind::Name | Kind::Reach) {
             layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
         let see_through = matches!(kind, Kind::Wallpaper | Kind::Bar | Kind::Desk | Kind::Outside) || kind == Kind::Island && self.ui.style.glass.is_empty();
         let glass = self.glass.as_ref().filter(|_| !see_through).map(|g| g.get_background_effect(layer.wl_surface(), &self.qh, Quiet));
         let SurfaceKind::Wlr(wlr) = layer.kind() else { return };
         let corners = self.corners.as_ref().filter(|_| !see_through).map(|c| c.get_corner_radius_layer(wlr, &self.qh, Quiet));
-        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None, hidden: 0., leaving: None };
+        let p = Panel { kind, output: output.clone(), layer, glass, corners, size: (0, 0), scale: 1, ready: false, dirty: true, waiting: None, ptr: None, hits: vec![], still: None, hidden: 0., shown: None, leaving: None };
         self.panels.push(p);
         self.settle(self.panels.len() - 1);
     }
@@ -702,8 +714,56 @@ impl Shell {
             });
         }
         self.ui.sure = None;
+        self.ui.reach = None;
         self.drag = None;
         self.dirty(&[Kind::Bar]);
+    }
+
+    /// Whether a panel is still on its way to the screen. A click meant for it lands beside it then.
+    fn opening(&self) -> bool {
+        let time = |k| if k == Kind::Centre { OPENING } else { Duration::ZERO };
+        self.panels.iter().any(|p| self.ui.open.contains(&p.kind) && p.shown.is_none_or(|t| t.elapsed() < time(p.kind)))
+    }
+
+    /// Opens the list of networks or devices, without closing the control centre.
+    fn open_reach(&mut self, blue: bool) {
+        self.close_reach();
+        let Some(here) = self.panels.iter().find(|p| p.kind == Kind::Centre).map(|p| p.output.clone()) else { return };
+        self.ui.reach = Some(Reach { blue, ..Default::default() });
+        self.ui.open.push(Kind::Reach);
+        self.add(Kind::Reach, &here);
+        self.said.clear();
+        self.say(if blue { "Bluetooth devices. Settings has them for the keyboard." } else { "Networks. Settings has them for the keyboard." });
+        self.look_around(blue);
+    }
+    fn close_reach(&mut self) {
+        self.ui.reach = None;
+        self.ui.open.retain(|k| *k != Kind::Reach);
+        self.panels.retain(|p| p.kind != Kind::Reach);
+    }
+    fn look_around(&self, blue: bool) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Reach(blue, sys::reach(blue), false));
+            sys::search(blue);
+            tx.send(Msg::Reach(blue, sys::reach(blue), true))
+        });
+    }
+    fn join(&mut self, row: Row, password: String) {
+        let Some(l) = &mut self.ui.reach else { return };
+        (l.busy, l.field) = (Some(row.id.clone()), None);
+        l.said.clear();
+        let (tx, blue) = (self.tx.clone(), l.blue);
+        std::thread::spawn(move || {
+            let done = sys::join(&row, &password);
+            let _ = tx.send(Msg::Reach(blue, sys::reach(blue), false));
+            tx.send(Msg::Joined(row, done))
+        });
+        self.show_reach();
+    }
+    fn show_reach(&mut self) {
+        self.settle_all(|p| p.kind == Kind::Reach);
+        self.dirty(&[Kind::Reach]);
     }
 
     /// Opens one of the pop-up panels, or closes it if it was open.
@@ -904,12 +964,41 @@ impl Shell {
         match m {
             // A value being dragged is newer than the one just read.
             Msg::Status(s) if self.drag.is_none() => {
-                self.ui.sys = s;
+                let was = std::mem::replace(&mut self.ui.sys, s);
+                if let Some(blue) = self.ui.reach.as_ref().map(|l| l.blue) {
+                    let on = |s: &Status| if blue { s.bluetooth } else { s.wifi };
+                    if on(&self.ui.sys) && !on(&was) {
+                        self.look_around(blue);
+                    }
+                    self.show_reach();
+                }
                 // A phone makes it taller.
                 self.settle_all(|p| p.kind == Kind::Centre);
                 self.dirty(&[Kind::Bar, Kind::Centre]);
             }
             Msg::Status(_) => {}
+            Msg::Reach(blue, rows, done) => {
+                if let Some(l) = self.ui.reach.as_mut().filter(|l| l.blue == blue) {
+                    l.rows = rows;
+                    l.searched |= done;
+                    self.show_reach();
+                }
+            }
+            Msg::Joined(row, done) => {
+                let _ = self.to.send(Do::Look);
+                match (self.ui.reach.as_mut().filter(|l| l.busy.as_ref() == Some(&row.id)), done) {
+                    (Some(l), done) => {
+                        l.busy = None;
+                        l.said = done.err().unwrap_or_default();
+                        if !l.said.is_empty() && row.how == How::Password {
+                            l.field = Some((row.id, String::new()));
+                        }
+                        self.show_reach();
+                    }
+                    (None, Err(why)) => self.message(tell(&format!("Not connected to {}", row.name), why)),
+                    _ => {}
+                }
+            }
             Msg::Drag(d) => self.dragged(d),
             Msg::Desk => self.show_desk(),
             Msg::Media(m) => {
@@ -1256,6 +1345,19 @@ impl Shell {
                 let _ = self.to.send(Do::Bluetooth(self.ui.sys.bluetooth));
                 self.dirty(&[Kind::Centre]);
             }
+            Act::Join(id) => {
+                let Some(l) = self.ui.reach.as_mut().filter(|l| l.busy.is_none()) else { return };
+                let Some(row) = l.rows.iter().find(|r| r.id == id).cloned() else { return };
+                match row.how {
+                    How::Work => self.act(Act::Run("exec fable-settings wifi"), at),
+                    How::Password => {
+                        l.field = Some((id, String::new()));
+                        l.said.clear();
+                        self.show_reach();
+                    }
+                    _ => self.join(row, String::new()),
+                }
+            }
             Act::Focus => {
                 self.ui.quiet = !self.ui.quiet;
                 apps::save("focus", &[if self.ui.quiet { "on" } else { "off" }.to_owned()]);
@@ -1331,6 +1433,7 @@ impl Shell {
                 items.extend([(String::new(), Act::Nothing), ("Move to Trash".into(), with(&["gio", "trash", "--"]))]);
                 return self.menu(at, items);
             }
+            Act::Wifi | Act::Bluetooth => return self.open_reach(a == Act::Bluetooth),
             _ => return,
         };
         let known = self.ui.apps.get(&id).is_some();
@@ -1367,6 +1470,10 @@ impl Shell {
             Act::Centre => "Control centre".into(),
             Act::News => "Date and notifications".into(),
             Act::Island => "Dynamic Island".into(),
+            Act::Join(id) => {
+                let r = self.ui.reach.as_ref()?.rows.iter().find(|r| r.id == *id)?;
+                format!("{}, {}", r.name, if r.how == How::Password { "needs a password" } else { &r.note })
+            }
             Act::Wifi => on("Wi-Fi", self.ui.sys.wifi),
             Act::Bluetooth => on("Bluetooth", self.ui.sys.bluetooth),
             Act::Focus => on("Focus", self.ui.quiet),
@@ -1472,6 +1579,7 @@ impl Shell {
             return eprintln!("fable-shell: no memory to draw {kind:?}");
         };
         p.hits = std::mem::take(&mut scene.hits);
+        p.shown.get_or_insert_with(Instant::now);
         p.waiting = Some(Instant::now());
         let drawn = if kind == Kind::Island { format!("{} {:?}", scene.svg, scene.art) } else { String::new() };
         let same = kind == Kind::Island && p.still.as_ref().is_some_and(|s| s.0 == drawn && s.1.len() == canvas.len());
@@ -1516,7 +1624,7 @@ impl Shell {
             Kind::Dock => (21, DOCK_TOP as i32, DOCK_SIDE as i32, DOCK_GAP as i32),
             Kind::Start => (34, 0, 0, 0),
             Kind::Centre | Kind::News => (panels::PANE as i32, 0, 0, 0),
-            Kind::Menu => (14, 0, 0, 0),
+            Kind::Menu | Kind::Reach => (14, 0, 0, 0),
             Kind::Ring => (EDGE as i32, 0, 0, 0),
             Kind::Name => (12, 0, 0, 0),
             Kind::Island => (self.ui.island_corners().1 as i32, 0, 0, 0),
@@ -1617,6 +1725,26 @@ impl Shell {
             }
             *fresh = false;
             return self.dirty(&[Kind::Name]);
+        }
+        if let Some(l) = &mut self.ui.reach {
+            match (e.keysym, &mut l.field) {
+                (Keysym::Escape, Some(_)) => l.field = None,
+                (Keysym::Escape, None) => return self.close_reach(),
+                (Keysym::Return | Keysym::KP_Enter, Some((id, typed))) => {
+                    let (id, typed) = (id.clone(), std::mem::take(typed));
+                    let Some(row) = l.rows.iter().find(|r| r.id == id).cloned() else { return };
+                    return self.join(row, typed);
+                }
+                (Keysym::BackSpace, Some((_, typed))) => drop(typed.pop()),
+                (_, Some((_, typed))) => {
+                    let Some(t) = e.utf8.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) else { return };
+                    if typed.len() < 63 {
+                        *typed += &t;
+                    }
+                }
+                _ => return,
+            }
+            return self.show_reach();
         }
         if e.keysym == Keysym::Escape && (self.ui.query.is_empty() || !self.ui.open.contains(&Kind::Start)) {
             return self.close();
@@ -1808,7 +1936,14 @@ impl PointerHandler for Shell {
                             TimeoutAction::Drop
                         });
                     }
+                    if kind == Kind::Centre && self.ui.reach.is_some() {
+                        self.close_reach();
+                        if button == 0x110 {
+                            continue;
+                        }
+                    }
                     match (button, hit) {
+                        _ if matches!(kind, Kind::Outside | Kind::News) && self.opening() => {}
                         _ if kind == Kind::Outside => self.close(),
                         (0x110, _) if WIDGETS.contains(&kind) => {
                             self.carry = Some((kind, (origin.0 - pos.0, origin.1 - pos.1)));
@@ -1816,8 +1951,7 @@ impl PointerHandler for Shell {
                                 let _ = p.set_cursor(conn, CursorIcon::Grabbing);
                             }
                         }
-                        // Between two controls there is nothing to hold on to.
-                        (_, None) if matches!(kind, Kind::Centre | Kind::News) => self.close(),
+                        (_, None) if kind == Kind::News => self.close(),
                         (0x110, Some(a)) => self.act(a, at),
                         (0x111, Some(a)) => self.context(a, at),
                         (0x111, None) if matches!(kind, Kind::Wallpaper | Kind::Desk) || WIDGETS.contains(&kind) => self.menu(at, desktop()),

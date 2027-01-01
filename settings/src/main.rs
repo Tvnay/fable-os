@@ -1,16 +1,22 @@
 mod bluetooth;
 mod conf;
+#[path = "../../shell/src/doors.rs"]
+mod doors;
+mod drivers;
+mod drives;
 #[path = "../../shell/src/hw.rs"]
 mod hw;
+mod mic;
 mod pages;
 mod places;
+#[path = "../../shell/src/radio.rs"]
+mod radio;
 #[allow(dead_code)] // the shell uses the rest
 #[path = "../../shell/src/theme.rs"]
 mod theme;
-mod wifi;
 
 use pages::{Ask, Done, Kind, PAGES, Row, Sys};
-use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::mpsc, time::{Duration, Instant}};
 
 slint::include_modules!();
@@ -68,7 +74,7 @@ impl Ctx {
     fn look(&self) { self.waiting.set(true); let _ = self.to.send(Job { page: self.page(), act: None }); }
     fn send(&self, id: String, v: String) {
         // Slow ones block their buttons until they are done.
-        self.ui.set_busy(self.rows.borrow().iter().any(|r| r.kind == Kind::Button && r.id == id) || id.contains("forget"));
+        self.ui.set_busy(self.rows.borrow().iter().any(|r| r.kind == Kind::Button && r.id == id) || id.contains("forget") || id.starts_with("part-"));
         self.ui.set_status("".into());
         let _ = self.to.send(Job { page: self.page(), act: Some((id, v)) });
     }
@@ -97,7 +103,8 @@ impl Ctx {
         let sliding = self.slid.get().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let items: Vec<Item> = rows.iter().enumerate().map(|(i, r)| Item {
             id: r.id.as_str().into(), head: r.head.as_str().into(), title: r.title.as_str().into(), sub: r.sub.as_str().into(), kind: r.kind as i32, on: r.on, value: r.value,
-            choices: ModelRc::new(VecModel::from_iter(r.choices.iter().map(SharedString::from))), pick: r.pick as i32, button: r.button.as_str().into(), second: r.second.as_str().into(),
+            choices: ModelRc::new(VecModel::from_iter(r.choices.iter().map(SharedString::from))), pick: r.pick as i32, button: r.button.as_str().into(), second: r.second.as_str().into(), third: r.third.as_str().into(),
+            dot: if r.dot == 0 { Color::from_argb_u8(0, 0, 0, 0) } else { tint(r.dot) }, bar: ModelRc::new(VecModel::from_iter(r.bar.iter().map(|b| Bit { at: b.0, share: b.1, color: tint(b.2), name: b.3.as_str().into() }))),
             first: i == 0 || !r.head.is_empty(), last: rows.get(i + 1).is_none_or(|n| !n.head.is_empty()),
         }).collect();
         let old = self.rows.replace(rows);
@@ -189,11 +196,23 @@ impl Ctx {
         }
         self.ui.invoke_ask_focus("".into()); // no password stays in the field
     }
-    fn press(&self, i: usize, second: bool) {
+    fn press(&self, i: usize, which: i32) {
         let Some(r) = self.rows.borrow().get(i).cloned() else { return };
-        let (id, ask) = if second { (format!("{}|{}", if r.id.starts_with("wifi") { "wifi-forget" } else { "bt-forget" }, r.id.split_once('|').map_or("", |x| x.1)), r.second_ask) } else { (r.id, r.ask) };
+        let (kind, of) = r.id.split_once('|').unwrap_or((&r.id, ""));
+        let other = |what: &str| format!("{what}|{of}");
+        let (id, ask) = match which {
+            1 => (other(if kind.starts_with("wifi") { "wifi-forget" } else if kind.starts_with("part") { "part-delete" } else { "bt-forget" }), r.second_ask),
+            2 => (other("part-size"), r.third_ask),
+            _ => (r.id, r.ask),
+        };
         match ask { Some(a) => self.ask(&a, "Cancel", Asked::Button(id)), None => self.send(id, String::new()) }
     }
+}
+
+/// Colours that tell the partitions of a disk apart. 1 is free space.
+fn tint(n: usize) -> Color {
+    const ALL: [u32; 6] = [0x0a84ff, 0xbf5af2, 0x30b0a0, 0xff9f0a, 0xff6482, 0x64a8ff];
+    if n == 1 { Color::from_argb_u8(0x38, 255, 255, 255) } else { Color::from_argb_encoded(0xff000000 | ALL[n.saturating_sub(2) % ALL.len()]) }
 }
 
 fn main() {
@@ -225,7 +244,7 @@ fn window(first: usize) -> Result<(), slint::PlatformError> {
         let r = c.rows.borrow().get(i as usize).map(|r| (r.id.clone(), r.kind));
         if let Some((id, kind)) = r { if kind == Kind::Slider { c.slid.set(Some(Instant::now())) } c.send(id, v.into()) }
     });
-    on!(on_press, |c, i, b| c.press(i as usize, b == 1));
+    on!(on_press, |c, i, b| c.press(i as usize, b));
     on!(on_search, |c, q| c.ui.set_hits(ModelRc::new(VecModel::from_iter(pages::search(&q).into_iter().map(|(page, name)| Hit { page: page as i32, name: name.into() })))));
     on!(on_look, |c, id| c.send(format!("theme|{id}"), String::new()));
     on!(on_picture, |c, p| c.send(format!("picture|{p}"), String::new()));

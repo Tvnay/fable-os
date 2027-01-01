@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Fable Firewall
+GenericName=Firewall
+Comment=Choose which apps other devices can reach
+Exec=fable-settings firewall
+Icon=fable-firewall
+Categories=Settings;System;
+Keywords=firewall;security;ports;network;ufw;
+StartupNotify=true
+StartupWMClass=fable-settings

@@ -187,7 +187,8 @@ impl Ctx {
         let icon = drive_icon();
         for d in s.drives.clone() {
             let root = d.mount.as_deref() == Some(Path::new("/"));
-            rows.push(Place { name: d.name.into(), icon: icon.clone(), drive: true, mounted: d.mount.is_some(), eject: d.mount.is_some() && !root, here: false });
+            let icon = if d.node.starts_with(ops::PHONE) { phone_icon() } else { icon.clone() };
+            rows.push(Place { name: d.name.into(), icon, drive: true, mounted: d.mount.is_some(), eject: d.mount.is_some() && !root, here: false });
             s.places.push(d.mount.unwrap_or_default());
         }
         drop(s);
@@ -279,7 +280,8 @@ impl Ctx {
         let taken = items.iter().filter(|p| p.parent() != Some(&dir) && dir.join(p.file_name().unwrap_or_default()).symlink_metadata().is_ok()).count();
         if taken == 0 { return self.put_now(items, dir, moving, Clash::Skip) }
         let title = if items.len() == 1 { format!("{} already exists in {}", name(&items[0]), name(&dir)) } else { format!("{taken} of {} already exist in {}", many(items.len()), name(&dir)) };
-        self.ask(Ask::Put { items, dir, moving }, &title, "Replace moves the ones already there to the trash.", None, &["Keep Both", "Replace", "Skip"]);
+        let text = if ops::on_phone(&dir) { "Replace deletes the ones already there forever, because phones have no trash." } else { "Replace moves the ones already there to the trash." };
+        self.ask(Ask::Put { items, dir, moving }, &title, text, None, &["Keep Both", "Replace", "Skip"]);
     }
     fn put_now(&self, items: Vec<PathBuf>, dir: PathBuf, moving: bool, clash: Clash) {
         let done = Arc::new(std::sync::Mutex::new(vec![]));
@@ -301,8 +303,13 @@ impl Ctx {
     }
     fn trash(&self, items: Vec<PathBuf>) {
         if items.is_empty() { return }
+        if items.iter().any(|p| ops::on_phone(p)) { return self.delete(items) }
         let gone = items.clone();
         self.job(move |_, _| ops::trash(&items).map(|_| format!("{} moved to the trash", what(&items))), move |c| { c.s.borrow_mut().undo = gone.into_iter().filter(|p| p.symlink_metadata().is_err()).filter_map(|p| Some((ops::in_trash(&p)?, p))).collect(); c.around() });
+    }
+    fn delete(&self, items: Vec<PathBuf>) {
+        let t = format!("Delete {} forever?", what(&items));
+        self.ask(Ask::Delete(items), &t, "This cannot be undone.", None, &["Delete"])
     }
     /// Makes the selected files again as another kind, each beside the old one.
     fn convert(&self, i: usize) {
@@ -428,7 +435,7 @@ impl Ctx {
             "mkdir" => self.ask(Ask::Folder, "New folder", "", Some("New Folder"), &["Create"]),
             "rename" => if let [one] = &items[..] { self.ask(Ask::Rename(one.clone()), &format!("Rename {}", name(one)), "", Some(&name(one)), &["Rename"]) },
             "trash" => self.trash(items),
-            "delete" => if !items.is_empty() { let t = format!("Delete {} forever?", what(&items)); self.ask(Ask::Delete(items), &t, "This cannot be undone.", None, &["Delete"]) },
+            "delete" => if !items.is_empty() { self.delete(items) },
             "empty" => self.ask(Ask::Empty, "Empty the trash?", "Everything in it is deleted forever. This cannot be undone.", None, &["Empty Trash"]),
             "put-back" => self.job(move |_, _| { for i in &items { ops::put_back(i)? } Ok(format!("{} back where it was", many(items.len()))) }, |_| ()),
             "compress" => { let dir = self.dir(); if !items.is_empty() { self.job(move |stop, tell| { tell(format!("Compressing {}…", what(&items))); ops::compress(&items, &dir, stop).map(|z| format!("Made {}", name(&z))) }, |_| ()) } }
@@ -607,25 +614,27 @@ impl Ctx {
         }
     }
     fn place(&self, i: usize) {
-        let (to, node) = { let s = self.s.borrow(); let first = s.places.len() - s.drives.len(); (s.places[i].clone(), i.checked_sub(first).map(|k| s.drives[k].node.clone())) };
+        let (to, d) = { let s = self.s.borrow(); let first = s.places.len() - s.drives.len(); (s.places[i].clone(), i.checked_sub(first).map(|k| s.drives[k].clone())) };
         if to == ops::trash_dir() { let _ = std::fs::create_dir_all(&to); }
         if !to.as_os_str().is_empty() { return self.go(to, None) }
-        let Some(node) = node else { return };
-        let n = node.clone();
-        self.job(move |_, tell| { tell("Connecting the drive…".into()); drive("mount", &n) }, move |c| { c.find_drives(); let m = c.s.borrow().drives.iter().find(|d| d.node == node).and_then(|d| d.mount.clone()); if let Some(m) = m { c.go(m, None) } });
+        let Some(d) = d else { return };
+        let node = d.node.clone();
+        self.job(move |_, tell| { tell(format!("Connecting {}…", d.name)); if d.node.starts_with(ops::PHONE) { ops::open_phone(&d).map(|_| String::new()) } else { drive("mount", &d.node) } }, move |c| { c.find_drives(); let m = c.s.borrow().drives.iter().find(|d| d.node == node).and_then(|d| d.mount.clone()); if let Some(m) = m { c.go(m, None) } });
     }
     fn eject(&self, i: usize) {
-        let (node, mount) = { let s = self.s.borrow(); let d = &s.drives[i - (s.places.len() - s.drives.len())]; (d.node.clone(), d.mount.clone().unwrap_or_default()) };
+        let d = { let s = self.s.borrow(); s.drives[i - (s.places.len() - s.drives.len())].clone() };
+        let mount = d.mount.clone().unwrap_or_default();
         // A pane that shows the drive would keep it busy.
         if self.s.borrow().pane.dir().starts_with(&mount) { self.go(ops::home(), None) }
-        self.job(move |_, tell| { tell("Finishing the last writes…".into()); drive("unmount", &node) }, |c| c.find_drives());
+        self.job(move |_, tell| { tell("Finishing the last writes…".into()); if d.node.starts_with(ops::PHONE) { ops::close_phone(&d).map(|_| "You can take the cable out now".into()) } else { drive("unmount", &d.node) } }, |c| c.find_drives());
     }
     fn find_drives(&self) { let d = ops::drives(); self.s.borrow_mut().drives = d; self.places() }
     /// Once a second: has a folder on screen or the list of drives changed?
     fn tick(&self) {
         let old = { let s = self.s.borrow(); let f = &s.pane; f.dir().metadata().and_then(|m| m.modified()).ok() != f.seen };
         if old { self.load(None) }
-        let now = ["/proc/self/mounts", "/proc/partitions"].map(|f| std::fs::read_to_string(f).unwrap_or_default()).concat();
+        let mut now = ["/proc/self/mounts", "/proc/partitions"].map(|f| std::fs::read_to_string(f).unwrap_or_default()).concat();
+        for p in ops::phones(Path::new("/sys/bus/usb/devices")) { now += &p.node }
         if now != self.s.borrow().drives_seen { self.s.borrow_mut().drives_seen = now; self.find_drives() }
         if self.dnd.borrow().is_none() { let d = self.listen(); self.dnd.replace(d); }
     }
@@ -635,6 +644,7 @@ fn drive(what: &str, node: &str) -> Res<String> {
     if o.status.success() { Ok(if what == "mount" { String::new() } else { "You can take the drive out now".into() }) } else { Err(String::from_utf8_lossy(&o.stderr).rsplit(": ").next().unwrap_or("").trim().into()) }
 }
 fn svg(s: &str) -> Image { Image::load_from_svg_data(format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>{s}</svg>").as_bytes()).unwrap_or_default() }
+fn phone_icon() -> Image { svg("<rect x='6' y='2' width='12' height='20' rx='3' fill='#d5d7de'/><rect x='7.500' y='4.500' width='9' height='13' rx='1' fill='#3b82f6'/><circle cx='12' cy='19.700' r='1' fill='#6b6e78'/>") }
 fn drive_icon() -> Image { svg("<rect x='2' y='5' width='20' height='14' rx='3' fill='#d5d7de'/><rect x='2' y='13' width='20' height='6' rx='3' fill='#9a9da8'/><circle cx='18' cy='16' r='1.300' fill='#32d74b'/>") }
 
 /// `fable-files --pick open|many|folder|save [--title …] [--button …] [--name …] [--suit "*.png image/jpeg"] [folder]` prints what was

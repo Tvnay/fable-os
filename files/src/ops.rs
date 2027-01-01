@@ -1,5 +1,5 @@
 //! Everything that touches files. Nothing here overwrites: a new name is either free or the operation stops.
-use std::{collections::HashMap, ffi::{CString, OsStr, OsString}, fs, io::{self, Read}, os::unix::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, SystemTime}};
+use std::{collections::HashMap, ffi::{CString, OsStr, OsString}, fs, io::{self, Read}, os::unix::{ffi::{OsStrExt, OsStringExt}, process::CommandExt}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::atomic::{AtomicBool, Ordering}, time::{Duration, SystemTime}};
 
 pub type Res<T = ()> = Result<T, String>;
 pub const LABELS: [&str; 7] = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"];
@@ -90,11 +90,26 @@ pub fn put(from: &Path, to: &Path, moving: bool, stop: &AtomicBool, mut tick: im
     let fail = |e: io::Error| if e.kind() == io::ErrorKind::AlreadyExists { format!("{} already exists", show(to)) } else { format!("{}: {e}", show(from)) };
     if exists(to) { return Err(fail(io::ErrorKind::AlreadyExists.into())) }
     if moving { match rename_free(from, to) { Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {} r => return r.map_err(fail) } }
-    let part = free(&to.with_file_name(format!(".fable-part-{}", std::process::id())));
-    let done = run(Command::new("cp").args(["-a", "-T", "--"]).arg(from).arg(&part), stop, || tick(part.metadata().map_or(0, |m| m.len()))).and_then(|_| rename_free(&part, to).map_err(fail));
+    // The phone's own program hides half a file already.
+    let phone = on_phone(to);
+    let part = if phone { to.into() } else { free(&to.with_file_name(format!(".fable-part-{}", std::process::id()))) };
+    let done = run(Command::new("cp").args(["-a", "-T", "--"]).arg(from).arg(&part), stop, || tick(part.metadata().map_or(0, |m| m.len()))).and_then(|_| match phone {
+        true if arrived(from, to) => Ok(()),
+        true => Err(format!("{} did not reach the phone. Is it full, or was the cable out?", show(from))),
+        false => rename_free(&part, to).map_err(fail),
+    });
     if done.is_err() { let _ = erase(&part); return done }
     if moving { erase(from).map_err(|e| format!("{} was copied, but the original could not be removed: {e}", show(from)))? }
     Ok(())
+}
+
+/// A file goes to the phone only after it is closed, and nobody hears when that fails. So this asks for its size there,
+/// past what the kernel remembers; the answer comes when the file has been sent.
+fn arrived(from: &Path, to: &Path) -> bool {
+    let Ok(m) = from.symlink_metadata() else { return false };
+    if m.is_dir() { return to.is_dir() && fs::read_dir(from).is_ok_and(|mut l| l.all(|e| e.is_ok_and(|e| arrived(&e.path(), &to.join(e.file_name()))))) }
+    let mut there: libc::statx = unsafe { std::mem::zeroed() };
+    unsafe { libc::statx(libc::AT_FDCWD, c(to).as_ptr(), libc::AT_STATX_FORCE_SYNC, libc::STATX_SIZE, &mut there) == 0 && there.stx_size == m.len() }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,6 +129,7 @@ pub fn place(from: &Path, dir: &Path, moving: bool, clash: Clash, stop: &AtomicB
             Clash::Skip => return Ok(None),
             Clash::KeepBoth => to = free(&to),
             Clash::Replace if me.starts_with(real(dir).join(from.file_name().unwrap())) => return Err(format!("{} is inside the folder it would replace", show(from))),
+            Clash::Replace if on_phone(&to) => delete(&to)?,
             Clash::Replace => trash(&[to.clone()])?,
         }
     }
@@ -249,7 +265,79 @@ pub fn date(t: SystemTime) -> String {
 pub struct Drive { pub node: String, pub name: String, pub mount: Option<PathBuf> }
 pub fn drives() -> Vec<Drive> {
     let out = Command::new("lsblk").args(["-J", "-o", "PATH,LABEL,SIZE,MOUNTPOINTS,FSTYPE,PARTTYPENAME"]).output().map(|o| o.stdout).unwrap_or_default();
-    parse_drives(&serde_json::from_slice(&out).unwrap_or_default())
+    let mut all = parse_drives(&serde_json::from_slice(&out).unwrap_or_default());
+    all.extend(phones(Path::new("/sys/bus/usb/devices")));
+    all
+}
+
+/// Before the serial number of a phone, where a drive has its device file.
+pub const PHONE: &str = "mtp:";
+/// Phones and cameras on a cable that offer their files.
+pub fn phones(usb: &Path) -> Vec<Drive> {
+    let mounts = fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    let mut out: Vec<Drive> = fs::read_dir(usb).into_iter().flatten().flatten().filter_map(|e| {
+        let part = e.file_name().into_string().ok()?;
+        let (device, _) = part.split_once(':')?;
+        let read = |p: PathBuf| fs::read_to_string(p).unwrap_or_default().trim().to_owned();
+        let of = |f: &str| read(e.path().join(f));
+        // The class for pictures; older phones only say it in words.
+        if [of("bInterfaceClass"), of("bInterfaceSubClass"), of("bInterfaceProtocol")] != ["06", "01", "01"] && of("interface") != "MTP" { return None }
+        let own = |f: &str| read(usb.join(device).join(f));
+        let name = own("product").replace('/', " ");
+        let (name, node) = (if name.is_empty() { "Phone".into() } else { name }, format!("{PHONE}{}", own("serial")));
+        let at = phone_dir(&node, &name);
+        let open = mounts.lines().any(|l| l.split(' ').nth(1).is_some_and(|m| m.replace("\\040", " ") == at.to_string_lossy()));
+        Some(Drive { node, name, mount: open.then_some(at) })
+    }).collect();
+    out.sort_by(|a, b| a.node.cmp(&b.node));
+    out.dedup_by(|a, b| a.node == b.node);
+    out
+}
+fn phones_dir() -> PathBuf { std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from).join("fable-phones") }
+/// There is no trash on a phone.
+pub fn on_phone(p: &Path) -> bool { p.starts_with(phones_dir()) }
+fn phone_dir(node: &str, name: &str) -> PathBuf {
+    phones_dir().join(node.strip_prefix(PHONE).unwrap_or("").replace('/', "_")).join(name)
+}
+/// Shows the phone's files in a folder. The program that does it goes on without this one and ends when the phone is gone.
+pub fn open_phone(d: &Drive) -> Res<()> {
+    let at = phone_dir(&d.node, &d.name);
+    let log = at.parent().unwrap_or(&at).join("log");
+    fs::create_dir_all(&at).map_err(|e| e.to_string())?;
+    let mode = |m| std::os::unix::fs::PermissionsExt::from_mode(m);
+    let below = fs::File::open(&at).and_then(|f| f.set_permissions(mode(0o700)).map(|_| f)).map_err(|e| e.to_string())?;
+    let said = fs::File::create(&log).map_err(|e| e.to_string())?;
+    let mut c = Command::new("/usr/lib/fable-os/mtp-mount");
+    let serial = &d.node[PHONE.len()..];
+    if !serial.is_empty() { c.args(["-d", serial]); }
+    let mut c = c.arg(&at).stdin(Stdio::null()).stdout(Stdio::null()).stderr(said).process_group(0).spawn().map_err(|e| format!("Phones cannot be opened: {e}"))?;
+    let locked = "Unlock the phone, choose “File transfer” on it, then click it here again";
+    for _ in 0..150 {
+        std::thread::sleep(Duration::from_millis(100));
+        if c.try_wait().is_ok_and(|e| e.is_some()) { eprintln!("{}", fs::read_to_string(&log).unwrap_or_default()); return Err(locked.into()) }
+        if phones(Path::new("/sys/bus/usb/devices")).iter().any(|p| p.node == d.node && p.mount.is_some()) {
+            // Once the cable is out, this is a folder in memory that is gone after the login: nothing may be put into it.
+            let _ = below.set_permissions(mode(0o500));
+            // A locked phone opens, but shows nothing.
+            if fs::read_dir(&at).is_ok_and(|mut l| l.next().is_some()) { std::thread::spawn(move || c.wait()); return Ok(()) }
+            let _ = close_phone(d);
+            let _ = c.wait();
+            return Err(locked.into())
+        }
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+    Err("The phone does not answer. Take the cable out and in again".into())
+}
+/// Ends when the last byte is on the phone.
+pub fn close_phone(d: &Drive) -> Res<()> {
+    let at = phone_dir(&d.node, &d.name);
+    let o = Command::new("fusermount3").arg("-u").arg(&at).stdin(Stdio::null()).output().map_err(|e| format!("fusermount3: {e}"))?;
+    if !o.status.success() { return Err("A program still uses the phone".into()) }
+    let at = at.to_string_lossy();
+    let busy = || fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| fs::read(e.path().join("cmdline")).is_ok_and(|c| { let c = String::from_utf8_lossy(&c); c.contains("/mtp-mount\0") && c.contains(&*at) }));
+    while busy() { std::thread::sleep(Duration::from_millis(200)) }
+    Ok(())
 }
 fn parse_drives(v: &serde_json::Value) -> Vec<Drive> {
     let mut out = vec![];
@@ -354,6 +442,15 @@ mod tests {
         assert_eq!(read(d.join("a/in/a/f")), "1");
         fs::remove_dir_all(d).unwrap();
     }
+    #[test] fn knows_what_arrived() {
+        let d = room("arrived");
+        fs::create_dir_all(d.join("a/sub")).unwrap(); fs::write(d.join("a/sub/f"), "hello").unwrap();
+        put(&d.join("a"), &d.join("new"), false, &go(), |_| ()).unwrap();
+        assert!(arrived(&d.join("a"), &d.join("new")));
+        fs::write(d.join("new/sub/f"), "").unwrap(); assert!(!arrived(&d.join("a"), &d.join("new")));
+        fs::remove_file(d.join("new/sub/f")).unwrap(); assert!(!arrived(&d.join("a"), &d.join("new")));
+        fs::remove_dir_all(d).unwrap();
+    }
     #[test] fn copies_whole_and_cancels_clean() {
         let d = room("copy");
         fs::create_dir(d.join("a/sub")).unwrap(); fs::write(d.join("a/sub/-odd @name\n.txt"), "hi").unwrap();
@@ -394,6 +491,15 @@ mod tests {
         assert_eq!(names(false, "", Sort::Name, false), ["..", "a", "b", "A.rs", "b.txt"]);
         assert_eq!(names(true, "", Sort::Size, true)[3..], ["A.rs", "b.txt", ".hid"]);
         assert_eq!(names(false, "TXT", Sort::Name, false), ["..", "b.txt"]);
+        fs::remove_dir_all(d).unwrap();
+    }
+    #[test] fn finds_phones() {
+        let d = room("usb");
+        for (at, files) in [("1-2", &[("product", "Pixel 9"), ("serial", "ABC")][..]), ("1-2:1.0", &[("bInterfaceClass", "06"), ("bInterfaceSubClass", "01"), ("bInterfaceProtocol", "01")]), ("1-3", &[("product", "Old"), ("serial", "X")]), ("1-3:1.1", &[("bInterfaceClass", "ff"), ("interface", "MTP")]), ("1-4", &[("product", "Mouse")]), ("1-4:1.0", &[("bInterfaceClass", "03")])] {
+            fs::create_dir_all(d.join(at)).unwrap();
+            for (f, t) in files { fs::write(d.join(at).join(f), format!("{t}\n")).unwrap() }
+        }
+        assert_eq!(phones(&d).iter().map(|p| (p.node.as_str(), p.name.as_str(), p.mount.is_some())).collect::<Vec<_>>(), [("mtp:ABC", "Pixel 9", false), ("mtp:X", "Old", false)]);
         fs::remove_dir_all(d).unwrap();
     }
     #[test] fn small_things() {

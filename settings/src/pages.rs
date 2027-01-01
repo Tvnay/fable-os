@@ -1,16 +1,17 @@
 //! What each page shows, and what happens when something on it is changed.
 //! A page is a list of rows. Everything here runs on the worker thread and may be slow.
-use crate::{bluetooth, conf::{self, Field}, hw, theme::{self, data_dirs}, places, wifi};
+use crate::{bluetooth, conf::{self, Field}, doors, drivers, drives, hw, mic::{self, Mic}, radio, theme::{self, data_dirs}, places};
+pub use crate::radio::{Done, run};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
 
-pub const PAGES: [(&str, &str); 16] = [
+pub const PAGES: [(&str, &str); 18] = [
     ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("island", "Dynamic Island"), ("animations", "Animations"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
-    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("access", "Accessibility"), ("apps", "Default Apps"), ("users", "Users"), ("datetime", "Date & Language"), ("updates", "Updates"), ("about", "About"),
+    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("access", "Accessibility"), ("apps", "Default Apps"), ("users", "Users"), ("firewall", "Firewall"), ("drives", "Drives"), ("datetime", "Date & Language"), ("updates", "Updates"), ("about", "About"),
 ];
 /// What the search finds besides the names of the pages: page, setting, and other words for it.
-const FIND: [(&str, &str, &str); 50] = [
+const FIND: [(&str, &str, &str); 60] = [
     ("wifi", "Join a network", "internet password connect wireless hotspot"), ("wifi", "Forget a network", "internet remove"),
     ("wifi", "Hidden network", "join name internet"), ("bluetooth", "Pair a device", "headphones earbuds mouse connect"),
     ("appearance", "Theme", "colour color accent dark"), ("appearance", "Wallpaper", "background picture desktop photo"), ("appearance", "Dock size", "icons bigger smaller taskbar"),
@@ -21,13 +22,16 @@ const FIND: [(&str, &str, &str); 50] = [
     ("animations", "Open and close windows", "effect launch"), ("animations", "Speed", "slow fast effect"), ("animations", "Welcome writing", "hello login fable start"),
     ("display", "Brightness", "light screen dim"), ("display", "Resolution", "screen monitor size refresh rate hz"), ("display", "Scale", "bigger text zoom"), ("display", "Rotation", "turn screen"),
     ("display", "Night light", "warm blue eyes sleep yellow evening"),
-    ("sound", "Volume", "speaker loud mute headphones output"), ("sound", "Microphone", "input mute"),
+    ("sound", "Volume", "speaker loud mute headphones output"), ("sound", "Microphone", "input mute"), ("sound", "Clear voice", "echo cancelling background noise suppression microphone call"), ("sound", "Hear yourself", "microphone test record"),
     ("notifications", "Focus", "do not disturb silent quiet"),
     ("battery", "Power mode", "saver balanced plus ultra performance speed"), ("battery", "Lock the screen", "timeout idle minutes password"), ("battery", "Battery health", "capacity charge"),
     ("input", "Keyboard layout", "language typing"), ("input", "Key repeat", "delay speed typing"), ("input", "Touchpad", "tap click scrolling gestures"), ("input", "Mouse", "pointer speed left handed scrolling"),
     ("access", "Screen reader", "blind read aloud speak voice orca"), ("access", "Reading speed", "voice slow fast"), ("access", "Zoom", "magnify bigger"),
     ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video documents word docx excel xlsx spreadsheet powerpoint presentation office"),
     ("users", "Password", "account change login"), ("users", "Add an account", "person family user"),
+    ("firewall", "Fable Firewall", "security block ufw network protection"), ("firewall", "Let an app in", "port allow open door server"),
+    ("drives", "Fable Partition Manager", "disk hard drive ssd usb stick"), ("drives", "Erase a USB stick", "format clean drive"), ("drives", "New partition", "divide disk"), ("drives", "Change the size of a partition", "resize shrink grow bigger smaller"),
+    ("about", "Graphics driver", "nvidia card video"), ("about", "Wi-Fi driver", "broadcom"),
     ("datetime", "Time zone", "clock city region"), ("datetime", "Set the time by itself", "clock internet automatic"), ("datetime", "Language", "locale region format translate"),
     ("updates", "Check for updates", "upgrade new version packages undo go back"),
     ("about", "Computer name", "host rename"), ("about", "Memory and processor", "ram cpu version system info"),
@@ -87,7 +91,7 @@ fn animations() -> Rows {
 }
 
 /// Pages where things change by themselves: devices come and go, volume keys are pressed.
-pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetooth" | "display" | "sound" | "battery" | "updates") }
+pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetooth" | "display" | "sound" | "battery" | "updates" | "firewall") }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Kind { #[default] Info, Toggle, Slider, Choice, Button }
@@ -97,10 +101,11 @@ pub struct Ask { pub title: String, pub text: String, pub button: String, pub fi
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: String, pub head: String, pub title: String, pub sub: String, pub kind: Kind, pub on: bool, pub value: f32,
-    pub choices: Vec<String>, pub pick: usize, pub button: String, pub ask: Option<Ask>, pub second: String, pub second_ask: Option<Ask>,
+    pub choices: Vec<String>, pub pick: usize, pub button: String, pub ask: Option<Ask>, pub second: String, pub second_ask: Option<Ask>, pub third: String, pub third_ask: Option<Ask>,
+    /// A colour in front of the title, and a bar above the row: where each piece starts, its share, colour and name.
+    pub dot: usize, pub bar: Vec<(f32, f32, usize, String)>,
 }
 type Rows = Vec<Row>;
-pub type Done = Result<String, String>;
 
 fn info(title: &str, sub: &str) -> Row { Row { title: title.into(), sub: sub.into(), ..Default::default() } }
 fn toggle(id: &str, title: &str, sub: &str, on: bool) -> Row { Row { id: id.into(), title: title.into(), sub: sub.into(), kind: Kind::Toggle, on, ..Default::default() } }
@@ -117,13 +122,6 @@ impl Row {
 fn head_first(mut rows: Rows, head: &str) -> Rows { if let Some(r) = rows.first_mut() { r.head = head.into() } rows }
 
 /// Runs a program without a shell and gives back what it printed, or why it failed.
-pub fn run(args: &[&str]) -> Done {
-    let o = Command::new("timeout").arg("40").args(args).env("LC_ALL", "C.UTF-8").stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", args[0]))?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
-    if o.status.success() { return Ok(text(&o.stdout)) }
-    let why = [text(&o.stderr), text(&o.stdout)].into_iter().find(|s| !s.is_empty()).unwrap_or_else(|| format!("{} did not work", args[0]));
-    Err(why.lines().last().unwrap_or("").trim_start_matches("Error: ").into())
-}
 fn get(args: &[&str]) -> String { run(args).unwrap_or_default() }
 /// Starts a program that stays open after this one.
 fn open(args: &[&str]) -> Done {
@@ -136,11 +134,11 @@ fn done(r: Done) -> Done { r.map(|_| String::new()) }
 fn tell_shell(words: &[&str]) { let _ = run(&[&["fable-shell"], words].concat()); }
 fn on(v: &str) -> bool { v == "1" }
 
-pub struct Sys { pub system: Option<Connection>, cities: Vec<[String; 3]> }
+pub struct Sys { pub system: Option<Connection>, cities: Vec<[String; 3]>, format: usize }
 static UPDATES: Mutex<Option<Result<Vec<String>, String>>> = Mutex::new(None);
 
 impl Sys {
-    pub fn new() -> Self { Sys { system: Connection::system().ok(), cities: vec![] } }
+    pub fn new() -> Self { Sys { system: Connection::system().ok(), cities: vec![], format: 0 } }
     fn bus(&self) -> Result<&Connection, String> { self.system.as_ref().ok_or_else(|| "The system bus cannot be reached".into()) }
 
     pub fn read(&self, page: usize) -> Rows {
@@ -165,6 +163,8 @@ impl Sys {
             ],
             "apps" => apps(),
             "users" => self.users(),
+            "firewall" => firewall(),
+            "drives" => self.drives(),
             "datetime" => datetime(),
             "updates" => updates(),
             _ => about(),
@@ -183,13 +183,13 @@ impl Sys {
             "wifi-down" => done(run(&["nmcli", "con", "down", "uuid", x])),
             "wifi-forget" => done(run(&["nmcli", "con", "delete", "uuid", x])),
             "wifi-open" => done(run(&["nmcli", "--wait", "30", "dev", "wifi", "connect", x])),
-            "wifi-new" => wifi::connect(self.bus()?, x, wifi::Login { password: v, ..Default::default() }),
+            "wifi-new" => radio::connect(self.bus()?, x, radio::Login { password: v, ..Default::default() }),
             "wifi-work" => {
                 let (user, password) = v.split_once('\n').unwrap_or((v, ""));
                 if user.trim().is_empty() || password.is_empty() { return Err("This network needs a user name and a password".into()) }
-                wifi::connect(self.bus()?, x, wifi::Login { user: user.trim(), password, hidden: false })
+                radio::connect(self.bus()?, x, radio::Login { user: user.trim(), password, hidden: false })
             }
-            "wifi-hidden" => { let (name, password) = v.split_once('\n').unwrap_or((v, "")); wifi::connect(self.bus()?, name, wifi::Login { password, hidden: true, ..Default::default() }) }
+            "wifi-hidden" => { let (name, password) = v.split_once('\n').unwrap_or((v, "")); radio::connect(self.bus()?, name, radio::Login { password, hidden: true, ..Default::default() }) }
 
             "bt" => {
                 if on(v) { let _ = run(&["rfkill", "unblock", "bluetooth"]); }
@@ -248,9 +248,19 @@ impl Sys {
             "turn" => done(run(&["wlr-randr", "--output", x, "--transform", TURNS[pick.min(3)].1])),
 
             "out" => { let l = devices("sinks"); done(run(&["pactl", "set-default-sink", &l.get(pick).ok_or("It is gone")?.0])) }
-            "in" => { let l = devices("sources"); done(run(&["pactl", "set-default-source", &l.get(pick).ok_or("It is gone")?.0])) }
-            "out-vol" => done(run(&["pactl", "set-sink-volume", "@DEFAULT_SINK@", &percent()])),
-            "in-vol" => done(run(&["pactl", "set-source-volume", "@DEFAULT_SOURCE@", &percent()])),
+            "in" => {
+                let from = microphones().into_iter().nth(pick).ok_or("It is gone")?.0;
+                match Mic::load() { Some(m) => done(Mic { from, ..m }.save()), None => done(run(&["pactl", "set-default-source", &from])) }
+            }
+            "mic" => match Mic::load() {
+                Some(m) => done(m.off()),
+                None => done(Mic { from: get(&["pactl", "get-default-source"]), noise: true, level: false }.save()),
+            },
+            "mic-noise" => { let m = Mic::load().ok_or("Clear voice is off")?; done(Mic { noise: on(v), ..m }.save()) }
+            "mic-level" => { let m = Mic::load().ok_or("Clear voice is off")?; done(Mic { level: on(v), ..m }.save()) }
+            "mic-try" => done(mic::try_it()),
+            "out-vol" => done(run(&["pactl", "set-sink-volume", x, &percent()])),
+            "in-vol" => done(run(&["pactl", "set-source-volume", x, &percent()])),
             "out-mute" => done(run(&["pactl", "set-sink-mute", "@DEFAULT_SINK@", v])),
             "in-mute" => done(run(&["pactl", "set-source-mute", "@DEFAULT_SOURCE@", v])),
 
@@ -300,6 +310,15 @@ impl Sys {
                 open(&["trident", "--hold", "-e", "pkexec", "passwd", v])?;
                 Ok(format!("{v} was added. Type a password for it in the terminal; the account cannot be used before that."))
             }
+
+            "fw" => doors::switch(on(v)),
+            "fw-open" => { let (ports, name) = x.split_once('|').unwrap_or((x, "")); doors::open(ports, name) }
+            "fw-close" => doors::close(x),
+            "fw-new" => { let (name, port) = v.split_once('\n').unwrap_or(("", v)); doors::open(port.trim(), name.trim()) }
+
+            "drive-format" => { self.format = pick; Ok(String::new()) }
+            "part-new" | "part-erase" | "part-delete" | "part-size" | "disk-erase" => drives::change(self.bus()?, id, x, v, drives::FORMATS[self.format.min(drives::FORMATS.len() - 1)].1),
+            "driver" => open(&["fable-store", "show", "r", x]),
 
             "ntp" => done(run_long(&["timedatectl", "set-ntp", if on(v) { "true" } else { "false" }])),
             "zone" => done(run_long(&["timedatectl", "set-timezone", &zones().get(pick).ok_or("Unknown time zone")?.0])).inspect(|_| tell_shell(&["reload"])),
@@ -417,13 +436,11 @@ fn wifi_page() -> Rows {
     let on = state.ends_with(":enabled");
     r.push(toggle("wifi", "Wi-Fi", "", on));
     if !on { return r }
-    let known = wifi::known();
-    let nets = wifi::parse(&get(&["nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list", "--rescan", "no"]));
+    let nets = radio::nets();
     if nets.is_empty() { r.push(info("Looking for networks…", "").head("Networks")) }
-    let nets: Rows = nets.into_iter().map(|n| {
+    let nets: Rows = nets.into_iter().map(|(n, id)| {
         let signal = match n.signal { 75.. => "Strong", 45.. => "Good", _ => "Weak" };
-        let id = known.iter().find(|k| k.1 == n.ssid).map(|k| k.0.as_str());
-        let (does, b) = match (id, n.active) {
+        let (does, b) = match (&id, n.active) {
             (Some(id), true) => (format!("wifi-down|{id}"), "Disconnect"),
             (Some(id), false) => (format!("wifi-up|{id}"), "Connect"),
             _ if n.security.contains("802.1X") => (format!("wifi-work|{}", n.ssid), "Connect"),
@@ -448,15 +465,12 @@ fn bluetooth() -> Rows {
     let mut r = vec![toggle("bt", "Bluetooth", "", on)];
     if !on { return r }
     let (mut mine, mut near) = (vec![], vec![]);
-    for l in get(&["bluetoothctl", "devices"]).lines() {
-        let Some((mac, name)) = l.strip_prefix("Device ").and_then(|l| l.split_once(' ')) else { continue };
-        let i = get(&["bluetoothctl", "info", mac]);
-        let is = |k: &str| i.contains(&format!("{k}: yes"));
-        if is("Paired") || is("Trusted") {
-            let charge = i.lines().find_map(|l| l.trim().strip_prefix("Battery Percentage:")?.split(['(', ')']).nth(1)).map_or(String::new(), |c| format!(", battery {c}%"));
-            let (id, sub, b) = if is("Connected") { ("bt-down", format!("Connected{charge}"), "Disconnect") } else { ("bt-up", "Not connected".into(), "Connect") };
-            mine.push(button(&format!("{id}|{mac}"), name, &sub, b).second("Forget", format!("Forget {name}?"), "It has to be paired again before you can use it."));
-        } else if name.replace('-', ":") != mac { near.push(button(&format!("bt-pair|{mac}"), name, "", "Pair")) } // without a name it is only noise
+    for radio::Device { mac, name, paired, connected, charge } in radio::devices() {
+        if paired {
+            let charge = charge.map_or(String::new(), |c| format!(", battery {c}%"));
+            let (id, sub, b) = if connected { ("bt-down", format!("Connected{charge}"), "Disconnect") } else { ("bt-up", "Not connected".into(), "Connect") };
+            mine.push(button(&format!("{id}|{mac}"), &name, &sub, b).second("Forget", format!("Forget {name}?"), "It has to be paired again before you can use it."));
+        } else { near.push(button(&format!("bt-pair|{mac}"), &name, "", "Pair")) }
     }
     r.extend(head_first(mine, "My devices"));
     r.extend(head_first(near, "Nearby"));
@@ -508,15 +522,26 @@ fn devices(kind: &str) -> Vec<(String, String, f32, bool)> {
         Some((name.into(), d["description"].as_str().unwrap_or(name).into(), volume / 100., d["mute"] == true))
     }).collect()
 }
+fn microphones() -> Vec<(String, String, f32, bool)> { devices("sources").into_iter().filter(|d| d.0 != mic::NAME).collect() }
 fn sound() -> Rows {
     let mut r = vec![];
     for (kind, id, ask, head, none) in [("sinks", "out", "get-default-sink", "Output", "No speakers were found"), ("sources", "in", "get-default-source", "Input", "No microphone was found")] {
-        let l = devices(kind);
-        let now = get(&["pactl", ask]);
+        let (mut l, mut now) = (devices(kind), get(&["pactl", ask]));
+        // Fable Microphone stands for the real one: only the keyboard's mute button belongs to it.
+        let muted = l.iter().any(|d| d.0 == now && d.3);
+        let clear = if id == "in" { l = microphones(); Mic::load() } else { None };
+        if let Some(m) = &clear { now = m.from.clone() }
         let Some(at) = l.iter().position(|d| d.0 == now).or(if l.is_empty() { None } else { Some(0) }) else { r.push(info(none, "").head(head)); continue };
         r.push(choice(id, if id == "out" { "Play sound on" } else { "Record with" }, "", l.iter().map(|d| d.1.clone()), at).head(head));
-        r.push(slider(&format!("{id}-vol"), "Volume", l[at].2));
-        r.push(toggle(&format!("{id}-mute"), "Mute", "", l[at].3));
+        r.push(slider(&format!("{id}-vol|{}", l[at].0), "Volume", l[at].2));
+        r.push(toggle(&format!("{id}-mute"), "Mute", "", muted));
+        if id == "out" { continue }
+        r.push(toggle("mic", "Clear voice", "In calls, others no longer hear themselves from your speakers", clear.is_some()).head("Microphone"));
+        if let Some(m) = &clear {
+            r.push(toggle("mic-noise", "Take out background noise", "Fans, keyboards and the street", m.noise));
+            r.push(toggle("mic-level", "Keep your voice at one loudness", "Near or far from the microphone", m.level));
+        }
+        r.push(button("mic-try", "Hear yourself", "Records 4 seconds and plays them back. Nothing is kept.", "Record"));
     }
     r
 }
@@ -654,6 +679,67 @@ fn updates() -> Rows {
     old.into_iter().chain(news).collect()
 }
 
+fn firewall() -> Rows {
+    let mut r = vec![toggle("fw", "Firewall", "Keeps other devices away from this computer, except from what you allow here", doors::on())];
+    if !doors::on() { return r }
+    r.extend(head_first(doors::kept_out().iter().map(|(name, ports)| button(&format!("fw-open|{ports}|{name}"), name, &format!("Waits for other devices on {}, but nobody gets through", said(ports)), "Allow")).collect(), "Kept away"));
+    let (mut mine, mut fixed): (Vec<(String, String)>, Rows) = (vec![], vec![]);
+    for d in doors::doors() {
+        if d.special { fixed.push(info(&d.name, &d.ports)); continue }
+        match mine.iter_mut().find(|m| m.0 == d.name && !d.name.is_empty()) { Some(m) => m.1 += &format!(",{}", d.ports), None => mine.push((d.name, d.ports)) }
+    }
+    let mine: Rows = mine.iter().map(|(name, ports)| button(&format!("fw-close|{ports}"), if name.is_empty() { "Without a name" } else { name }, &said(ports), "Close")).collect();
+    r.extend(head_first(mine.into_iter().chain(fixed).collect(), "Other devices can reach"));
+    r.push(button("fw-new", "Something else", "For a program that tells you which port it needs", "Allow…").head("More").ask("Allow a port".into(), "The program's help says which one it needs, like 8080, 8080/udp or 5000:5010/tcp.", "Allow", Some(""), false).name("What is it for?"));
+    r
+}
+/// "1716:1764/tcp,1716:1764/udp" for people.
+fn said(ports: &str) -> String {
+    let mut all: Vec<String> = ports.split(',').map(|p| p.split('/').next().unwrap_or(p).replace(':', " to ")).collect();
+    all.dedup();
+    format!("port {}", all.join(", "))
+}
+
+const LOST: &str = "All files on it are lost for good. This cannot be undone.";
+impl Sys {
+    fn drives(&self) -> Rows {
+        let disks = match self.bus().and_then(drives::disks) { Ok(d) => d, Err(e) => return vec![info("The disks cannot be read", &e)] };
+        let kind = drives::FORMATS[self.format.min(drives::FORMATS.len() - 1)];
+        let mut r = vec![choice("drive-format", "Format", "What new and erased partitions are made for", drives::FORMATS.map(|f| f.0), self.format)];
+        for d in &disks { r.extend(head_first(disk_rows(d, kind.0), &format!("{}, {}", d.name, size(d.size)))) }
+        r
+    }
+}
+fn size(b: u64) -> String { gb(b as f64 / 1024.) }
+fn disk_rows(d: &drives::Disk, kind: &str) -> Rows {
+    let made = format!("It is made for: {kind}.");
+    let mut colour = 1;
+    let mut bar = vec![];
+    let mut r: Rows = d.parts.iter().map(|p| {
+        let of = format!("{}|{}|{}", if p.free() { &d.path } else { &p.path }, p.start, p.size);
+        let dot = if p.free() { 1 } else { colour += 1; colour };
+        bar.push((p.start as f32 / d.size.max(1) as f32, p.size as f32 / d.size.max(1) as f32, dot, p.name.clone()));
+        let big = format!("{:.1}", p.size as f64 / 1e9);
+        let mut row = if p.free() {
+            button(&format!("part-new|{of}"), &p.name, &size(p.size), "New partition…").ask("New partition".into(), &format!("{made} Write how many GB it gets."), "Create", Some(&big), false).name("Name")
+        } else {
+            let more = if p.fixed.is_empty() { String::new() } else { format!(". {}", p.fixed) };
+            button(&format!("part-erase|{of}"), &p.name, &format!("{}{}{}{more}", size(p.size), if p.fs.is_empty() { "" } else { ", " }, p.fs), if p.fixed.is_empty() { "Erase…" } else { "" })
+                .ask(format!("Erase {}, {}?", p.name, size(p.size)), &format!("{LOST} {made} Write a new name for it."), "Erase", Some(""), false)
+        };
+        if !p.free() && p.fixed.is_empty() && !d.table.is_empty() { row = row.second("Delete…", format!("Delete {}, {}?", p.name, size(p.size)), LOST); row.second_ask.as_mut().unwrap().button = "Delete".into() }
+        if p.bends() && !d.table.is_empty() {
+            row.third = "Size…".into();
+            row.third_ask = Some(Ask { title: format!("How many GB for {}?", p.name), text: format!("Up to {:.1} GB fit here. Its files stay, but copy important ones somewhere else first: a power cut in the middle can damage them.", (p.size + p.room) as f64 / 1e9), button: "Change".into(), field: Some(big), ..Default::default() });
+        }
+        row.dot = dot;
+        row
+    }).collect();
+    if !d.fixed() { r.push(button(&format!("disk-erase|{}|0|{}", d.path, d.size), "The whole disk", "Makes one new partition of it", "Erase…").ask(format!("Erase all of {}, {}?", d.name, size(d.size)), &format!("{LOST} {made} Write a name for it."), "Erase", Some(""), false)) }
+    if let Some(f) = r.first_mut() { f.bar = bar }
+    r
+}
+
 fn gb(kb: f64) -> String { format!("{:.1} GB", kb * 1024. / 1e9) }
 fn about() -> Rows {
     let read = |f: &str| fs::read_to_string(f).unwrap_or_default();
@@ -676,6 +762,7 @@ fn about() -> Rows {
     ];
     if let [size, free] = disk[..] { r.push(info("Storage", &format!("{} free of {}", gb(free), gb(size)))) }
     r.retain(|x| x.kind != Kind::Info || !x.sub.trim().is_empty());
+    r.extend(head_first(drivers::missing().iter().map(|(name, sub, package)| button(&format!("driver|{package}"), name, sub, "Get the driver")).collect(), "Drivers"));
     r
 }
 

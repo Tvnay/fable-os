@@ -88,7 +88,10 @@ fn wait() -> zbus::Result<()> {
         if member == "NameOwnerChanged" && m.message_type() == zbus::message::Type::Signal {
             // polkit has started again and knows nobody.
             if m.body().deserialize::<(String, String, String)>().is_ok_and(|b| b.0 == POLKIT && !b.2.is_empty()) {
-                register(&bus)?;
+                // The first call above may be what started it; then it knows this program already and says so.
+                if let Err(e) = register(&bus) {
+                    eprintln!("fable-polkit: {e}");
+                }
             }
             continue;
         }

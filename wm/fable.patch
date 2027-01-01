@@ -1647,6 +1647,87 @@ index c7e799b..47fd544 100644
 +        CosmicMappedRenderElement::Picture(elem)
      }
  }
+diff --git a/src/shell/element/surface.rs b/src/shell/element/surface.rs
+index 8dfefcc..6f6a8b9 100644
+--- a/src/shell/element/surface.rs
++++ b/src/shell/element/surface.rs
+@@ -46,7 +46,7 @@ use smithay::{
+             },
+         },
+         wayland_protocols_misc::server_decoration::server::org_kde_kwin_server_decoration::Mode as KdeMode,
+-        wayland_server::protocol::wl_surface::WlSurface,
++        wayland_server::{DisplayHandle, Resource, protocol::wl_surface::WlSurface},
+     },
+     utils::{
+         IsAlive, Logical, Physical, Point, Rectangle, Scale, Serial, Size, user_data::UserDataMap,
+@@ -211,6 +211,41 @@ struct Sticky(AtomicBool);
+ #[derive(Default)]
+ struct GlobalGeometry(Mutex<Option<Rectangle<i32, Global>>>);
+ 
++/// Some apps, such as Discord, do not say who they are. Fable's dock starts every app in a systemd scope with its name.
++fn launched_as(surface: &WlSurface) -> String {
++    struct LaunchedAs(String);
++    let find = || {
++        let dh = DisplayHandle::from(surface.handle().upgrade()?);
++        let pid = surface.client()?.get_credentials(&dh).ok()?.pid;
++        app_of_scope(&std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?)
++    };
++    with_states(surface, |states| {
++        let name = || LaunchedAs(find().unwrap_or_default());
++        states.data_map.get_or_insert_threadsafe(name).0.clone()
++    })
++}
++
++/// "…/app-fable-org.kde.ark-1798832438400411.scope": the name, where "\\x2d" stands for "-".
++fn app_of_scope(cgroup: &str) -> Option<String> {
++    let scope = cgroup.trim().rsplit('/').find_map(|s| s.strip_prefix("app-fable-"))?;
++    let mut parts = scope.strip_suffix(".scope")?.rsplit_once('-')?.0.split("\\x");
++    let mut name = parts.next()?.to_owned();
++    for part in parts {
++        name.push(u8::from_str_radix(part.get(..2)?, 16).ok()? as char);
++        name.push_str(&part[2..]);
++    }
++    Some(name)
++}
++
++#[test]
++fn reads_the_scope_of_an_app() {
++    let of = |s: &str| app_of_scope(&format!("0::/user.slice/app.slice/app-{s}\n"));
++    assert_eq!(of("fable-discord-179.scope").as_deref(), Some("discord"));
++    assert_eq!(of("fable-a\\x2db.c-179.scope").as_deref(), Some("a-b.c"));
++    assert_eq!(of("fable-a\\x2-179.scope"), None);
++    assert_eq!(of("gnome-x-179.scope"), None);
++}
++
+ impl CosmicSurface {
+     pub fn title(&self) -> String {
+         let title = match self.0.underlying_surface() {
+@@ -238,17 +273,14 @@ impl CosmicSurface {
+ 
+     pub fn app_id(&self) -> String {
+         match self.0.underlying_surface() {
+-            WindowSurface::Wayland(toplevel) => with_states(toplevel.wl_surface(), |states| {
+-                states
+-                    .data_map
+-                    .get::<XdgToplevelSurfaceData>()
+-                    .unwrap()
+-                    .lock()
+-                    .unwrap()
+-                    .app_id
+-                    .clone()
+-                    .unwrap_or_default()
+-            }),
++            WindowSurface::Wayland(toplevel) => {
++                let told = with_states(toplevel.wl_surface(), |states| {
++                    let data = states.data_map.get::<XdgToplevelSurfaceData>().unwrap();
++                    data.lock().unwrap().app_id.clone()
++                });
++                told.filter(|id| !id.is_empty())
++                    .unwrap_or_else(|| launched_as(toplevel.wl_surface()))
++            }
+             WindowSurface::X11(surface) => surface.class().replace('\0', ""),
+         }
+     }
 diff --git a/src/shell/element/window.rs b/src/shell/element/window.rs
 index 7550210..722ec2f 100644
 --- a/src/shell/element/window.rs

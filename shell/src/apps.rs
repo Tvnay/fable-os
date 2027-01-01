@@ -134,7 +134,7 @@ pub fn dock_size() -> f32 {
 pub fn setting(name: &str) -> String {
     fs::read_to_string(config().join("fable-os").join(name)).unwrap_or_default().trim().into()
 }
-fn list(name: &str) -> Option<Vec<String>> {
+pub fn list(name: &str) -> Option<Vec<String>> {
     Some(fs::read_to_string(config().join("fable-os").join(name)).ok()?.lines().filter(|l| !l.is_empty()).map(Into::into).collect())
 }
 pub fn save(name: &str, ids: &[String]) {
