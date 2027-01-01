@@ -2,8 +2,8 @@
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
 pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-name fable-release fable-live fable-apps fab-connekt fable-tuning)
-pkgver=0.8.1
-pkgrel=4
+pkgver=0.9.0
+pkgrel=1
 url=https://github.com/Tvnay/fable-os
 arch=(x86_64)
 license=(GPL-3.0-only GPL-2.0-or-later MIT)
@@ -145,7 +145,7 @@ package_fable-store() {
 
 package_fable-files() {
     pkgdesc='File manager of Fable OS'
-    license=(GPL-3.0-only)
+    license=(GPL-3.0-only 'MIT OR Apache-2.0')
     depends=("fable-art=$pkgver" "fable-terminal=$pkgver" glib2 shared-mime-info libarchive ffmpeg poppler librsvg udisks2 util-linux fuse3 android-udev wl-clipboard fontconfig libgcc glibc)
     optdepends=('wordcraft: convert documents' 'libreoffice-fresh: convert documents, tables and slides')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-files" "$pkgdir/usr/bin/fable-files"
