@@ -8,6 +8,7 @@
 | `fable-partitions` | Fable Partition Manager |
 | `fable-boot` | The GRUB menu and the loading screen. Installing it changes nothing at startup until you switch it on, see [`boot/`](../boot/). |
 | `fable-terminal` | Trident, the terminal |
+| `fab-connekt` | Fab Connekt: files, clipboard, notifications, calls and music between phone and computer. On the phone it works with the KDE Connect app. |
 | `fable-apps` | Viewer, player, text editor, calculator, system monitor and tour, see [`apps/`](../apps/) |
 | `fable-notes` | Fable Notes and sticky notes |
 | `fable-login` | The login page. Installing it switches nothing on, see [`shell/`](../shell/#login-page). |
