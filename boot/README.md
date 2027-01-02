@@ -27,7 +27,7 @@ With Fable OS as the only system the menu stays out of the way. It shows itself 
 
 ## Starting fast
 
-- The graphics driver loads beside everything else (no `kms` in `HOOKS`). The loading screen uses the picture of the firmware until then, and the login page waits for the driver (`start/fable-graphics`).
+- The graphics driver loads beside everything else (no `kms` in `HOOKS`). The loading screen uses the picture of the firmware until then (`plymouth.use-simpledrm`), and the login page waits for the driver (`start/fable-graphics`).
 - The menu takes no time (`31_fable_menu`), and the login page needs neither the network nor an X11 server.
 
 `systemd-analyze` shows how long your computer takes.
