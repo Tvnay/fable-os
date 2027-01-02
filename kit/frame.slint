@@ -1,0 +1,52 @@
+// The window of Fable's own apps. It draws its frame itself, so that the sidebar can reach up to the window buttons.
+export global Frame {
+    callback drag();
+    callback edge(int);
+    callback shut();
+    callback small();
+    callback zoom();
+    in property <bool> full;
+    in property <bool> active: true;
+}
+component Light inherits Rectangle {
+    in property <color> tone;
+    in property <string> sign;
+    in property <bool> shown;
+    in property <string> label;
+    out property <bool> hovered: t.has-hover;
+    callback clicked();
+    width: 20px; height: 20px;
+    accessible-role: button; accessible-label: label; accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 3.5px; y: 3.5px; width: 13px; height: 13px; border-radius: 6.5px;
+        background: Frame.active || root.shown ? root.tone : #ffffff2e;
+        if root.shown: Path { x: 2.5px; y: 2.5px; width: 8px; height: 8px; viewbox-width: 8; viewbox-height: 8; stroke: #000000a8; stroke-width: 1.3px; commands: root.sign; }
+    }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+export component Lights inherits Rectangle {
+    property <bool> shown: a.hovered || b.hovered || c.hovered;
+    width: 60px; height: 20px;
+    a := Light { x: 0; tone: #ff5f57; label: "Close"; sign: "M1.5 1.5L6.5 6.5M6.5 1.5L1.5 6.5"; shown: root.shown; clicked => { Frame.shut(); } }
+    b := Light { x: 20px; tone: #febc2e; label: "Minimise"; sign: "M1 4H7"; shown: root.shown; clicked => { Frame.small(); } }
+    c := Light { x: 40px; tone: #28c840; label: "Zoom"; sign: "M4 1V7M1 4H7"; shown: root.shown; clicked => { Frame.zoom(); } }
+}
+// Moves the window, and a double click makes it fill the screen.
+export component Grip inherits TouchArea {
+    pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Frame.drag(); } }
+    double-clicked => { Frame.zoom(); }
+}
+component Edge inherits TouchArea {
+    in property <int> side;
+    pointer-event(e) => { if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { Frame.edge(side); } }
+}
+export component Edges inherits Rectangle {
+    if !Frame.full: Edge { side: 0; x: 12px; y: 0; width: parent.width - 24px; height: 5px; mouse-cursor: n-resize; }
+    if !Frame.full: Edge { side: 1; x: 12px; y: parent.height - 5px; width: parent.width - 24px; height: 5px; mouse-cursor: s-resize; }
+    if !Frame.full: Edge { side: 2; x: 0; y: 12px; width: 5px; height: parent.height - 24px; mouse-cursor: w-resize; }
+    if !Frame.full: Edge { side: 3; x: parent.width - 5px; y: 12px; width: 5px; height: parent.height - 24px; mouse-cursor: e-resize; }
+    if !Frame.full: Edge { side: 4; x: 0; y: 0; width: 12px; height: 12px; mouse-cursor: nw-resize; }
+    if !Frame.full: Edge { side: 5; x: parent.width - 12px; y: 0; width: 12px; height: 12px; mouse-cursor: ne-resize; }
+    if !Frame.full: Edge { side: 6; x: 0; y: parent.height - 12px; width: 12px; height: 12px; mouse-cursor: sw-resize; }
+    if !Frame.full: Edge { side: 7; x: parent.width - 12px; y: parent.height - 12px; width: 12px; height: 12px; mouse-cursor: se-resize; }
+}

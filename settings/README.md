@@ -2,14 +2,14 @@
 
 ![Fable Settings](../docs/settings.png)
 
-The settings of Fable OS in one Rust program: Wi-Fi, Bluetooth, Appearance, Dynamic Island, Animations, Display, Sound, Notifications, Battery, Keyboard & Mouse, Default Apps, Users, Firewall, Drives, Updates and About.
+The settings of Fable OS in one Rust program, laid out like the settings of macOS: a sidebar with groups, and under **General** the computer with its picture, processor, memory, graphics, storage and version.
 
-`fable-settings` opens it. Add a page to go straight there: `wifi`, `bluetooth`, `appearance`, `island`, `animations`, `display`, `sound`, `notifications`, `battery`, `input`, `apps`, `users`, `firewall`, `drives`, `updates`, `about`. Firewall and Drives also stand in the Start menu, as **Fable Firewall** and **Fable Partition Manager**.
+`fable-settings` opens it. Add a page to go straight there: `wifi`, `bluetooth`, `appearance`, `island`, `animations`, `display`, `sound`, `notifications`, `battery`, `input`, `apps`, `users`, `firewall`, `updates`, `about`. The firewall also stands in the Start menu, as **Fable Firewall**. Partitions have [an app of their own](../partitions/).
 
 ## Good to know
 
 - Search at the top left finds single settings, also under other names: “wiggle” leads to Jelly windows.
-- A theme on the Appearance page sets the accent colour, the sidebars and the wallpaper. The desktop, Settings, Files and the Store follow at once. KDE apps keep their colours.
+- A theme on the Appearance page sets the wallpaper and the accent colour of the desktop, Files, Notes and the small apps, which follow at once. Settings, the Store and KDE apps keep their colours.
 - A new resolution, size or rotation goes back by itself after 15 seconds unless you press Keep, so a black screen fixes itself.
 - Wi-Fi passwords go straight to NetworkManager, never onto a command line where other programs could read them.
 - Passwords of users are changed in a terminal by `passwd`. Fable Settings never sees them.
@@ -24,14 +24,6 @@ The settings of Fable OS in one Rust program: Wi-Fi, Bluetooth, Appearance, Dyna
 
 A page on top of [ufw](https://launchpad.net/ufw): on or off, who may be reached, and which of your programs wait for other devices while nobody gets through. The first time such a program appears, Fable asks whether to let others reach it. Changing anything needs your password.
 
-## Fable Partition Manager
-
-Shows every disk as a bar, and makes, erases, deletes and resizes partitions through UDisks. Files stay when a partition changes its size (ext4, Btrfs and NTFS; exFAT and FAT32 cannot), but copy important ones somewhere else first. Partitions the running system uses are shown and cannot be touched. Before every change it reads the disk again and stops if something else is there than what you saw.
-
 ## Drivers
 
 About shows a driver that fits this computer and is not installed, for NVIDIA cards (GTX 16 and RTX) and Broadcom Wi-Fi, and opens it in Fable Store. Everything else is in the kernel.
-
-## Not there yet
-
-Wi-Fi with a company or school login, hidden networks, Bluetooth devices that need a typed code, date and language, night light, and notifications per app.

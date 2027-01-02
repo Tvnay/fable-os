@@ -26,6 +26,26 @@ pub fn installed() -> HashMap<String, String> {
     all
 }
 
+/// What starts an installed app. Of several launchers in one package the one with the shortest name, which is the app itself.
+pub fn launcher(kind: Kind, id: &str) -> Option<String> {
+    let read = |f: &str| std::fs::read_to_string(f).unwrap_or_default();
+    if kind == Kind::Flat {
+        let home = std::env::var("HOME").unwrap_or_default();
+        return main_launcher(["/var/lib/flatpak".into(), home + "/.local/share/flatpak"].map(|d| format!("{d}/exports/share/applications/{id}.desktop")), read);
+    }
+    let db = pacman().ok()?;
+    let files = db.localdb().pkg(id).ok()?.files().files().iter().map(|f| format!("/{}", String::from_utf8_lossy(f.name()))).collect::<Vec<_>>();
+    main_launcher(files, read)
+}
+pub fn open(kind: Kind, id: &str) -> Res<std::process::Child> {
+    let file = launcher(kind, id).ok_or("It has no window of its own")?;
+    Ok(Command::new("gio").args(["launch", &file]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?)
+}
+fn main_launcher(files: impl IntoIterator<Item = String>, read: impl Fn(&str) -> String) -> Option<String> {
+    let shown = |f: &String| { let t = read(f); t.lines().any(|l| l.starts_with("Exec=")) && !t.lines().any(|l| l == "NoDisplay=true" || l == "Hidden=true") };
+    files.into_iter().filter(|f| f.contains("/share/applications/") && f.ends_with(".desktop") && shown(f)).min_by_key(String::len)
+}
+
 /// pacman's own rule for names, plus nothing that could be read as an option.
 pub fn safe(name: &str) -> bool {
     !name.is_empty() && !name.starts_with(['-', '.']) && name.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))
@@ -129,6 +149,12 @@ pub fn update_all(flat: bool, line: &dyn Fn(&str)) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn finds_what_starts_an_app() {
+        let files = ["/usr/bin/x", "/usr/share/applications/office-startcenter.desktop", "/usr/share/applications/hide.desktop", "/usr/share/applications/office.desktop"].map(String::from);
+        let read = |f: &str| if f.contains("hide") { "Exec=x\nNoDisplay=true" } else { "Exec=x" }.to_string();
+        assert_eq!(main_launcher(files, read).as_deref(), Some("/usr/share/applications/office.desktop"));
+        assert_eq!(main_launcher(["/usr/lib/libx.so".into()], read), None);
+    }
     #[test] fn only_plain_names() {
         for good in ["vlc", "gtk+", "lib32-glibc", "org.videolan.VLC", "r-cran_x@1"] { assert!(safe(good), "{good}") }
         for bad in ["", "-Syu", "--config=/tmp/x", ".hidden", "a b", "a;b", "a/b", "$(x)", "a\n"] { assert!(!safe(bad), "{bad}") }

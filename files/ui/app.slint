@@ -11,10 +11,9 @@ export global C {
     out property <color> line: #00000070;
     out property <color> text: #ffffff;
     out property <color> dim: #c9c9d1;
-    in property <color> accent: #a04ba6;
-    in property <color> side-top: #63333d;
-    in property <color> side-middle: #46263f;
-    in property <color> side-low: #34213a;
+    in property <color> accent: #0a6fe8;
+    out property <color> side-top: #2f2f33;
+    out property <color> side-low: #262629;
     out property <[color]> labels: [transparent, #ff5f57, #ff9f0a, #ffd60a, #32d74b, #0a84ff, #bf5af2, #98989d];
 }
 component Label inherits Text { color: C.text; font-size: 12px; vertical-alignment: center; overflow: elide; }
@@ -399,7 +398,7 @@ export component App inherits Window {
                 HorizontalLayout {
                     vertical-stretch: 1;
                     if root.show-places: Rectangle {
-                        width: 142px; background: @linear-gradient(180deg, C.side-top, C.side-middle 60%, C.side-low);
+                        width: 142px; background: @linear-gradient(180deg, C.side-top, C.side-low);
                         VerticalLayout {
                             padding-top: 10px; alignment: start;
                             for p[i] in root.places: VerticalLayout {

@@ -1,0 +1,8 @@
+#!/bin/sh
+# A start went well when somebody has a desktop in front of them. Until then the boot menu shows itself at the next start.
+n=0
+until ls /run/user/[1-9]???*/fable-shell-* > /dev/null 2>&1; do
+    [ $n -lt 60 ] || exit 0
+    sleep 1; n=$((n + 1))
+done
+exec grub-editenv /boot/grub/grubenv set fable_ok=1

@@ -15,7 +15,8 @@ A liquid glass desktop and app store for Arch Linux, growing step by step into i
 | [`notes/`](notes/) | Fable Notes and sticky notes, in Rust | Any Linux with Wayland |
 | [`connekt/`](connekt/) | Fab Connekt, in Rust: files, clipboard, notifications, calls and music between phone and computer. Speaks KDE Connect's protocol, so the KDE Connect app on the phone works with it | Any Linux with Wayland |
 | [`wallet/`](wallet/) | Fable Wallet, in Rust: keeps the passwords of browsers and other programs, encrypted, and opens with the login. Takes over what is in KDE's wallet | The Fable session with Fable's login page |
-| [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates, with Fable Firewall and Fable Partition Manager | The Fable session |
+| [`settings/`](settings/) | Fable Settings, in Rust: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, default apps, users, updates, with Fable Firewall | The Fable session |
+| [`partitions/`](partitions/) | Fable Partition Manager, in Rust: makes, resizes, renames, erases and deletes partitions | Any Linux with Wayland and UDisks |
 | [`boot/`](boot/) | The GRUB boot menu and the loading screen | Arch and Arch-based systems |
 | [`store/`](store/) | Fable Store: one search over the Arch repositories, Flathub and the AUR, written in Rust | Arch and Arch-based systems |
 | [`packages/`](packages/) | All of the above as pacman packages, plus `fable-os`, which brings in everything with Brave as the browser | Arch. Install `brave-bin` from the AUR first |
@@ -29,7 +30,7 @@ As packages, on Arch and Arch-based systems. pacman then keeps track of them:
     git clone https://github.com/Tvnay/fable-os.git
     cd fable-os/packages
     makepkg -s
-    sudo pacman -U fab-connekt-*.pkg.tar.zst fable-{apps,art,files,notes,session,settings,store,terminal}-*.pkg.tar.zst
+    sudo pacman -U fab-connekt-*.pkg.tar.zst fable-{apps,art,files,notes,partitions,session,settings,store,terminal}-*.pkg.tar.zst
 
 Then log out and pick **Fable OS** on the login screen. Your current desktop stays in that list.
 
@@ -56,4 +57,4 @@ This is an early project, tested on one laptop with Plasma 6.8. Read what the sc
 
 ## Licences
 
-`store/`, `files/`, `settings/`, `terminal/`, `apps/`, `installer/` and `notes/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.
+`store/`, `files/`, `settings/`, `partitions/`, `terminal/`, `apps/`, `installer/` and `notes/` are GPL-3.0; `shell/` and `wm/` are GPL-3.0-only like cosmic-comp. The lens in `desktop/lens/` is GPL-2.0-or-later. Everything else in `desktop/` is MIT, and so is `boot/`. App names and logos belong to their owners.

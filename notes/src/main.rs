@@ -103,8 +103,7 @@ fn run_notes() -> Result<(), PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-notes")?;
     let colours = |t: &'static theme::Theme| notes(|n| {
-        let (c, of) = (n.ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
-        c.set_accent(of(t.accent)); c.set_side_top(of(t.side[0])); c.set_side_middle(of(t.side[1])); c.set_side_low(of(t.side[2]));
+        n.ui.global::<C>().set_accent(slint::Color::from_argb_encoded(0xff00_0000 | t.accent));
     });
     let n = Rc::new(Notes { ui, all: RefCell::new(store::list(&store::dir("notes"))), shown: Default::default(), now: Default::default(), changed: Default::default(), timer: Timer::default() });
     NOTES.set(Some(n.clone()));

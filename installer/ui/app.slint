@@ -10,7 +10,7 @@ component Btn inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
     height: 34px; width: max(96px, l.preferred-width + 34px); border-radius: 10px;
-    background: strong ? (t.has-hover ? #b85dbe : #a04ba6) : t.has-hover ? #ffffff38 : #ffffff24;
+    background: strong ? (t.has-hover ? #2b85f2 : #0a6fe8) : t.has-hover ? #ffffff38 : #ffffff24;
     opacity: enabled ? 1 : 0.4;
     border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
     accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { root.clicked(); }
@@ -79,7 +79,7 @@ export component App inherits Window {
 
     HorizontalLayout {
         Rectangle {
-            width: 190px; background: @linear-gradient(180deg, #63333d, #46263f 60%, #34213a);
+            width: 190px; background: #2a2a2d;
             VerticalLayout {
                 padding: 20px; spacing: 6px; alignment: start;
                 HorizontalLayout { spacing: 10px; Image { source: @image-url("trident.svg"); width: 26px; height: 26px; colorize: #f6c64a; } Label { text: "Fable OS"; font-size: 17px; font-weight: 700; } }
@@ -107,7 +107,7 @@ export component App inherits Window {
                 HorizontalLayout { spacing: 2px;
                     for r[i] in root.rows: Rectangle {
                         horizontal-stretch: max(0.02, r.share); preferred-width: 0px; min-width: 6px; clip: true;
-                        background: r.kind == 0 ? #ffffff1c : r.kind == 1 ? #5b6b8c : r.kind == 2 ? #7d5a2a : #a04ba6;
+                        background: r.kind == 0 ? #ffffff1c : r.kind == 1 ? #5b6b8c : r.kind == 2 ? #7d5a2a : #0a6fe8;
                         border-width: i == root.picked ? 2px : 0px; border-color: #ffffff;
                         Label { x: 8px; width: parent.width - 12px; height: 100%; text: r.title; font-size: 12px; visible: parent.width > 50px; }
                         TouchArea { clicked => { root.pick(i); } }
@@ -120,7 +120,7 @@ export component App inherits Window {
                     property <int> at: root.picked; changed at => { if self.at >= 0 { list.ensure-row-visible(self.at, ScrollBehavior.instant); } }
                     property <int> many: root.rows.length; changed many => { if root.picked >= 0 { list.ensure-row-visible(root.picked, ScrollBehavior.instant); } }
                     for r[i] in root.rows: Rectangle {
-                        height: r.sub == "" ? 32px : 58px; background: i == root.picked ? #a04ba6 : t.has-hover ? #ffffff14 : transparent;
+                        height: r.sub == "" ? 32px : 58px; background: i == root.picked ? #0a6fe8 : t.has-hover ? #ffffff14 : transparent;
                         accessible-role: list-item; accessible-label: r.title; accessible-description: r.sub; accessible-item-selected: i == root.picked; accessible-action-default => { root.pick(i); }
                         VerticalLayout { padding-left: 14px; padding-right: 14px; padding-top: 6px; padding-bottom: 6px; spacing: 2px;
                             Label { text: r.title; font-weight: r.sub == "" ? 400 : 600; }
@@ -140,13 +140,15 @@ export component App inherits Window {
             if root.page == 10: HorizontalLayout { spacing: 10px; height: 32px;
                 if root.piece == 0 || root.can-shrink: Label { text: "Size in GB"; }
                 if root.piece == 0 || root.can-shrink: LineEdit { width: 90px; text <=> root.size; accessible-label: "Size in GB"; }
-                Label { text: root.piece < 0 ? "" : root.size-note; color: #c0c0c9; horizontal-stretch: 1; }
+                Label { text: root.piece < 0 ? "" : root.size-note; color: #c0c0c9; }
+                if root.piece == 1 && root.can-shrink: Btn { text: "Change Size"; clicked => { root.change("smaller"); } }
+                Rectangle { horizontal-stretch: 1; }
             }
             if root.page == 10: HorizontalLayout { alignment: start; spacing: 10px;
                 if root.piece == 0: Btn { text: "Put Fable OS here"; clicked => { root.change("fable"); } }
                 if root.piece == 0: Btn { text: "Add Storage"; clicked => { root.change("storage"); } }
-                if root.piece == 1 && root.can-shrink: Btn { text: "Change Size"; clicked => { root.change("smaller"); } }
                 if root.piece == 1: Btn { text: "Replace with Fable OS"; clicked => { root.change("fable"); } }
+                if root.piece == 1: Btn { text: "Erase"; clicked => { root.change("erase"); } }
                 if root.piece >= 1: Btn { text: root.piece == 1 ? "Delete" : "Remove"; clicked => { root.change("remove"); } }
                 Btn { text: "Start Over"; enabled: !root.busy; clicked => { root.start-over(); } }
             }
@@ -165,7 +167,7 @@ export component App inherits Window {
             }
             if root.page == 6 && root.erases: HorizontalLayout { spacing: 10px; height: 26px;
                 VerticalLayout { alignment: center; Rectangle {
-                    width: 20px; height: 20px; border-radius: 6px; background: root.understood ? #a04ba6 : #ffffff24; border-width: cf.has-focus ? 2px : 1px; border-color: cf.has-focus ? #ffffff : #ffffff60;
+                    width: 20px; height: 20px; border-radius: 6px; background: root.understood ? #0a6fe8 : #ffffff24; border-width: cf.has-focus ? 2px : 1px; border-color: cf.has-focus ? #ffffff : #ffffff60;
                     accessible-role: checkbox; accessible-label: root.own ? "I understand that the deleted partitions and their files are lost" : "I understand that everything on this disk is erased"; accessible-checkable: true; accessible-checked: root.understood; accessible-action-default => { root.understood = !root.understood; }
                     if root.understood: Path { width: 12px; height: 12px; viewbox-width: 24; viewbox-height: 24; commands: "M4 13L10 19L21 5"; stroke: #ffffff; stroke-width: 2px; }
                     cf := FocusScope { key-pressed(e) => { if e.text == " " { root.understood = !root.understood; return accept; } reject } }

@@ -6,17 +6,15 @@ pub struct Theme {
     pub name: &'static str,
     /// Switches, sliders and what is selected. White text has to stay readable on it.
     pub accent: u32,
-    /// The sidebar of a window, from top to bottom.
-    pub side: [u32; 3],
 }
 
 pub const THEMES: [Theme; 6] = [
-    Theme { id: "fable", name: "Fable", accent: 0xa04ba6, side: [0x63333d, 0x46263f, 0x34213a] },
-    Theme { id: "ocean", name: "Ocean", accent: 0x1a74d2, side: [0x1f4f6d, 0x1c3855, 0x1a2744] },
-    Theme { id: "forest", name: "Forest", accent: 0x2b8550, side: [0x2f5845, 0x23423a, 0x1b2f30] },
-    Theme { id: "sunset", name: "Sunset", accent: 0xc04e1c, side: [0x733a2c, 0x5a2a3a, 0x3b2142] },
-    Theme { id: "rose", name: "Rose", accent: 0xc93a6d, side: [0x6d304c, 0x52294a, 0x362342] },
-    Theme { id: "graphite", name: "Graphite", accent: 0x687082, side: [0x41454f, 0x32353d, 0x26282e] },
+    Theme { id: "fable", name: "Fable", accent: 0x0a6fe8 },
+    Theme { id: "ocean", name: "Ocean", accent: 0x1a74d2 },
+    Theme { id: "forest", name: "Forest", accent: 0x2b8550 },
+    Theme { id: "sunset", name: "Sunset", accent: 0xc04e1c },
+    Theme { id: "rose", name: "Rose", accent: 0xc93a6d },
+    Theme { id: "graphite", name: "Graphite", accent: 0x687082 },
 ];
 
 pub fn home() -> PathBuf {

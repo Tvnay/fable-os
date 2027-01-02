@@ -3,7 +3,8 @@ mod conf;
 #[path = "../../shell/src/doors.rs"]
 mod doors;
 mod drivers;
-mod drives;
+#[path = "../../kit/frame.rs"]
+mod frame;
 #[path = "../../shell/src/hw.rs"]
 mod hw;
 mod mic;
@@ -16,7 +17,7 @@ mod radio;
 mod theme;
 
 use pages::{Ask, Done, Kind, PAGES, Row, Sys};
-use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedPixelBuffer, SharedString, Timer, TimerMode, VecModel};
 use std::{cell::{Cell, RefCell}, rc::Rc, sync::mpsc, time::{Duration, Instant}};
 
 slint::include_modules!();
@@ -27,16 +28,11 @@ struct Ctx {
     ui: App, to: mpsc::Sender<Job>, rows: RefCell<Vec<Row>>, model: Rc<VecModel<Item>>,
     /// What the open question is about: the button's id, or how to undo a change to the screen.
     asked: RefCell<Option<Asked>>, slid: Cell<Option<Instant>>, waiting: Cell<bool>, countdown: Timer,
+    /// The pages seen so far, and which of them is open.
+    past: RefCell<(Vec<usize>, usize)>,
 }
 enum Asked { Button(String), Screen(String, String), Reply(mpsc::Sender<Option<String>>), Words }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
-fn colours(ui: &App, t: &theme::Theme) {
-    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
-    c.set_accent(of(t.accent));
-    c.set_side_top(of(t.side[0]));
-    c.set_side_middle(of(t.side[1]));
-    c.set_side_low(of(t.side[2]));
-}
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) { let _ = slint::invoke_from_event_loop(move || { let ctx = CTX.with_borrow(|c| c.clone()); if let Some(c) = ctx { f(&c) } }); }
 
 /// Asks from another thread and waits for the answer. BlueZ gives up after a minute, and so does this.
@@ -74,7 +70,7 @@ impl Ctx {
     fn look(&self) { self.waiting.set(true); let _ = self.to.send(Job { page: self.page(), act: None }); }
     fn send(&self, id: String, v: String) {
         // Slow ones block their buttons until they are done.
-        self.ui.set_busy(self.rows.borrow().iter().any(|r| r.kind == Kind::Button && r.id == id) || id.contains("forget") || id.starts_with("part-"));
+        self.ui.set_busy(self.rows.borrow().iter().any(|r| r.kind == Kind::Button && r.id == id) || id.contains("forget"));
         self.ui.set_status("".into());
         let _ = self.to.send(Job { page: self.page(), act: Some((id, v)) });
     }
@@ -103,9 +99,8 @@ impl Ctx {
         let sliding = self.slid.get().is_some_and(|t| t.elapsed() < Duration::from_secs(2));
         let items: Vec<Item> = rows.iter().enumerate().map(|(i, r)| Item {
             id: r.id.as_str().into(), head: r.head.as_str().into(), title: r.title.as_str().into(), sub: r.sub.as_str().into(), kind: r.kind as i32, on: r.on, value: r.value,
-            choices: ModelRc::new(VecModel::from_iter(r.choices.iter().map(SharedString::from))), pick: r.pick as i32, button: r.button.as_str().into(), second: r.second.as_str().into(), third: r.third.as_str().into(),
-            dot: if r.dot == 0 { Color::from_argb_u8(0, 0, 0, 0) } else { tint(r.dot) }, bar: ModelRc::new(VecModel::from_iter(r.bar.iter().map(|b| Bit { at: b.0, share: b.1, color: tint(b.2), name: b.3.as_str().into() }))),
-            first: i == 0 || !r.head.is_empty(), last: rows.get(i + 1).is_none_or(|n| !n.head.is_empty()),
+            choices: ModelRc::new(VecModel::from_iter(r.choices.iter().map(SharedString::from))), pick: r.pick as i32, button: r.button.as_str().into(), second: r.second.as_str().into(),
+            first: i == 0 || r.gap || !r.head.is_empty(), last: rows.get(i + 1).is_none_or(|n| n.gap || !n.head.is_empty()),
         }).collect();
         let old = self.rows.replace(rows);
         let rows = self.rows.borrow();
@@ -117,7 +112,23 @@ impl Ctx {
         }
     }
     fn show(&self, page: usize) {
+        {
+            let (seen, at) = &mut *self.past.borrow_mut();
+            if seen.get(*at) != Some(&page) { seen.truncate(*at + 1); seen.push(page); *at = seen.len() - 1 }
+        }
+        self.open(page)
+    }
+    /// One page back or forward.
+    fn go(&self, by: i32) {
+        let page = { let (seen, at) = &mut *self.past.borrow_mut(); let Some(&p) = at.checked_add_signed(by as isize).and_then(|n| seen.get(n)) else { return }; *at = at.wrapping_add_signed(by as isize); p };
+        self.open(page)
+    }
+    fn open(&self, page: usize) {
+        let (back, forward) = { let p = self.past.borrow(); (p.1 > 0, p.1 + 1 < p.0.len()) };
+        self.ui.set_can_back(back);
+        self.ui.set_can_forward(forward);
         self.ui.set_page(page as i32);
+        self.ui.set_device(Default::default());
         self.ui.set_status("".into());
         self.ui.set_pictures(Default::default());
         self.ui.set_looks(Default::default());
@@ -126,10 +137,20 @@ impl Ctx {
         self.look();
         match PAGES[page].0 {
             "appearance" => self.pictures(),
+            "about" => self.device(),
             // Shows what is known at once, and then what a new search finds.
             "wifi" => { let _ = self.to.send(Job { page, act: Some(("wifi-look".into(), String::new())) }); }
             _ => {}
         }
+    }
+    fn device(&self) {
+        std::thread::spawn(|| {
+            let (laptop, name, system) = pages::device();
+            let screen = theme::wallpaper().and_then(|p| small(&p, 480));
+            on_ui(move |c| if PAGES[c.page()].0 == "about" {
+                c.ui.set_device(Device { shown: true, laptop, name: name.into(), system: system.into(), screen: screen.map(Image::from_rgb8).unwrap_or_default() })
+            });
+        });
     }
     /// Small versions of the wallpapers, made one after the other so that a big photo does not fill the memory.
     fn pictures(&self) {
@@ -137,10 +158,6 @@ impl Ctx {
         for i in 0..known.row_count() { if let Some(mut l) = known.row_data(i) { l.here = l.id == theme::current().id; known.set_row_data(i, l) } }
         let looks = known.row_count() == 0;
         std::thread::spawn(move || {
-            let small = |p: &std::path::Path, size: u32| {
-                let i = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(size, size).into_rgb8();
-                Some(SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(&i, i.width(), i.height()))
-            };
             if looks {
                 let done: Vec<_> = theme::THEMES.iter().filter_map(|t| Some((t, small(&theme::picture(t)?, 220)?))).collect();
                 on_ui(move |c| if PAGES[c.page()].0 == "appearance" {
@@ -199,20 +216,15 @@ impl Ctx {
     fn press(&self, i: usize, which: i32) {
         let Some(r) = self.rows.borrow().get(i).cloned() else { return };
         let (kind, of) = r.id.split_once('|').unwrap_or((&r.id, ""));
-        let other = |what: &str| format!("{what}|{of}");
-        let (id, ask) = match which {
-            1 => (other(if kind.starts_with("wifi") { "wifi-forget" } else if kind.starts_with("part") { "part-delete" } else { "bt-forget" }), r.second_ask),
-            2 => (other("part-size"), r.third_ask),
-            _ => (r.id, r.ask),
-        };
+        if kind == "page" { if let Some(p) = PAGES.iter().position(|p| p.0 == of) { self.show(p) } return }
+        let (id, ask) = if which == 1 { (format!("{}|{of}", if kind.starts_with("wifi") { "wifi-forget" } else { "bt-forget" }), r.second_ask) } else { (r.id, r.ask) };
         match ask { Some(a) => self.ask(&a, "Cancel", Asked::Button(id)), None => self.send(id, String::new()) }
     }
 }
 
-/// Colours that tell the partitions of a disk apart. 1 is free space.
-fn tint(n: usize) -> Color {
-    const ALL: [u32; 6] = [0x0a84ff, 0xbf5af2, 0x30b0a0, 0xff9f0a, 0xff6482, 0x64a8ff];
-    if n == 1 { Color::from_argb_u8(0x38, 255, 255, 255) } else { Color::from_argb_encoded(0xff000000 | ALL[n.saturating_sub(2) % ALL.len()]) }
+fn small(p: &std::path::Path, size: u32) -> Option<SharedPixelBuffer<slint::Rgb8Pixel>> {
+    let i = image::ImageReader::open(p).ok()?.with_guessed_format().ok()?.decode().ok()?.thumbnail(size, size).into_rgb8();
+    Some(SharedPixelBuffer::clone_from_slice(&i, i.width(), i.height()))
 }
 
 fn main() {
@@ -221,25 +233,28 @@ fn main() {
         if let Err(e) = pages::set_language(&code) { eprintln!("{e}"); std::process::exit(1) }
         return;
     }
-    let first = arg.as_deref().map_or(Some(2), |a| PAGES.iter().position(|p| p.0 == a));
+    let first = arg.as_deref().map_or(Some(3), |a| PAGES.iter().position(|p| p.0 == a));
     let Some(first) = first else { eprintln!("usage: fable-settings [{}]", PAGES.map(|p| p.0).join("|")); std::process::exit(2) };
     if let Err(e) = window(first) { eprintln!("Could not open the window: {e}"); std::process::exit(1) }
 }
 fn window(first: usize) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-settings")?;
-    colours(&ui, theme::current());
-    theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
+    frame::frame!(ui);
+    ui.set_main_pages(pages::MAIN as i32);
+    ui.set_gaps(ModelRc::new(VecModel::from_iter(PAGES.map(|p| pages::GAPS.contains(&p.0)))));
+    ui.set_person(pages::person().into());
     let (to, rx) = mpsc::channel();
     let model = Rc::new(VecModel::default());
     ui.set_pages(ModelRc::new(VecModel::from_iter(PAGES.map(|p| p.1.into()))));
     ui.set_items(ModelRc::from(model.clone()));
-    let ctx = Rc::new(Ctx { ui, to, rows: Default::default(), model, asked: Default::default(), slid: Default::default(), waiting: Default::default(), countdown: Default::default() });
+    let ctx = Rc::new(Ctx { ui, to, rows: Default::default(), model, asked: Default::default(), slid: Default::default(), waiting: Default::default(), countdown: Default::default(), past: Default::default() });
     CTX.set(Some(ctx.clone()));
     std::thread::spawn(move || worker(rx));
     let ui = &ctx.ui;
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body }) }} }
     on!(on_show, |c, i| c.show(i as usize));
+    on!(on_go, |c, by| c.go(by));
     on!(on_change, |c, i, v| {
         let r = c.rows.borrow().get(i as usize).map(|r| (r.id.clone(), r.kind));
         if let Some((id, kind)) = r { if kind == Kind::Slider { c.slid.set(Some(Instant::now())) } c.send(id, v.into()) }

@@ -1,17 +1,24 @@
 //! What each page shows, and what happens when something on it is changed.
 //! A page is a list of rows. Everything here runs on the worker thread and may be slow.
-use crate::{bluetooth, conf::{self, Field}, doors, drivers, drives, hw, mic::{self, Mic}, radio, theme::{self, data_dirs}, places};
+use crate::{bluetooth, conf::{self, Field}, doors, drivers, hw, mic::{self, Mic}, radio, theme::{self, data_dirs}, places};
 pub use crate::radio::{Done, run};
 use serde_json::Value;
 use std::{fs, path::{Path, PathBuf}, process::{Command, Stdio}, sync::Mutex, time::Duration};
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath}};
 
-pub const PAGES: [(&str, &str); 18] = [
-    ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("appearance", "Appearance"), ("island", "Dynamic Island"), ("animations", "Animations"), ("display", "Display"), ("sound", "Sound"), ("notifications", "Notifications"),
-    ("battery", "Battery"), ("input", "Keyboard & Mouse"), ("access", "Accessibility"), ("apps", "Default Apps"), ("users", "Users"), ("firewall", "Firewall"), ("drives", "Drives"), ("datetime", "Date & Language"), ("updates", "Updates"), ("about", "About"),
+/// The sidebar shows them in this order, except for the last ones, which the General page opens.
+pub const PAGES: [(&str, &str); 17] = [
+    ("wifi", "Wi-Fi"), ("bluetooth", "Bluetooth"), ("battery", "Battery"),
+    ("about", "General"), ("access", "Accessibility"), ("appearance", "Appearance"), ("island", "Dynamic Island"), ("animations", "Animations"), ("display", "Display"),
+    ("notifications", "Notifications"), ("sound", "Sound"),
+    ("users", "Users"), ("firewall", "Firewall"),
+    ("input", "Keyboard & Mouse"), ("apps", "Default Apps"),
+    ("datetime", "Date & Language"), ("updates", "Software Update"),
 ];
+pub const MAIN: usize = 15;
+pub const GAPS: [&str; 4] = ["about", "notifications", "users", "input"];
 /// What the search finds besides the names of the pages: page, setting, and other words for it.
-const FIND: [(&str, &str, &str); 60] = [
+const FIND: [(&str, &str, &str); 56] = [
     ("wifi", "Join a network", "internet password connect wireless hotspot"), ("wifi", "Forget a network", "internet remove"),
     ("wifi", "Hidden network", "join name internet"), ("bluetooth", "Pair a device", "headphones earbuds mouse connect"),
     ("appearance", "Theme", "colour color accent dark"), ("appearance", "Wallpaper", "background picture desktop photo"), ("appearance", "Dock size", "icons bigger smaller taskbar"),
@@ -30,7 +37,6 @@ const FIND: [(&str, &str, &str); 60] = [
     ("apps", "Default browser", "web links open"), ("apps", "Open files with", "pdf photos music video documents word docx excel xlsx spreadsheet powerpoint presentation office"),
     ("users", "Password", "account change login"), ("users", "Add an account", "person family user"),
     ("firewall", "Fable Firewall", "security block ufw network protection"), ("firewall", "Let an app in", "port allow open door server"),
-    ("drives", "Fable Partition Manager", "disk hard drive ssd usb stick"), ("drives", "Erase a USB stick", "format clean drive"), ("drives", "New partition", "divide disk"), ("drives", "Change the size of a partition", "resize shrink grow bigger smaller"),
     ("about", "Graphics driver", "nvidia card video"), ("about", "Wi-Fi driver", "broadcom"),
     ("datetime", "Time zone", "clock city region"), ("datetime", "Set the time by itself", "clock internet automatic"), ("datetime", "Language", "locale region format translate"),
     ("updates", "Check for updates", "upgrade new version packages undo go back"),
@@ -94,16 +100,16 @@ fn animations() -> Rows {
 pub fn is_live(page: usize) -> bool { matches!(PAGES[page].0, "wifi" | "bluetooth" | "display" | "sound" | "battery" | "updates" | "firewall") }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Kind { #[default] Info, Toggle, Slider, Choice, Button }
+pub enum Kind { #[default] Info, Toggle, Slider, Choice, Button, Page }
 /// A question before a button does its work. The answer becomes the button's value; with a `name`, a line asked first, it has two lines.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ask { pub title: String, pub text: String, pub button: String, pub field: Option<String>, pub secret: bool, pub name: &'static str }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
     pub id: String, pub head: String, pub title: String, pub sub: String, pub kind: Kind, pub on: bool, pub value: f32,
-    pub choices: Vec<String>, pub pick: usize, pub button: String, pub ask: Option<Ask>, pub second: String, pub second_ask: Option<Ask>, pub third: String, pub third_ask: Option<Ask>,
-    /// A colour in front of the title, and a bar above the row: where each piece starts, its share, colour and name.
-    pub dot: usize, pub bar: Vec<(f32, f32, usize, String)>,
+    pub choices: Vec<String>, pub pick: usize, pub button: String, pub ask: Option<Ask>, pub second: String, pub second_ask: Option<Ask>,
+    /// Starts a new group without a headline.
+    pub gap: bool,
 }
 type Rows = Vec<Row>;
 
@@ -134,11 +140,11 @@ fn done(r: Done) -> Done { r.map(|_| String::new()) }
 fn tell_shell(words: &[&str]) { let _ = run(&[&["fable-shell"], words].concat()); }
 fn on(v: &str) -> bool { v == "1" }
 
-pub struct Sys { pub system: Option<Connection>, cities: Vec<[String; 3]>, format: usize }
+pub struct Sys { pub system: Option<Connection>, cities: Vec<[String; 3]> }
 static UPDATES: Mutex<Option<Result<Vec<String>, String>>> = Mutex::new(None);
 
 impl Sys {
-    pub fn new() -> Self { Sys { system: Connection::system().ok(), cities: vec![], format: 0 } }
+    pub fn new() -> Self { Sys { system: Connection::system().ok(), cities: vec![] } }
     fn bus(&self) -> Result<&Connection, String> { self.system.as_ref().ok_or_else(|| "The system bus cannot be reached".into()) }
 
     pub fn read(&self, page: usize) -> Rows {
@@ -164,7 +170,6 @@ impl Sys {
             "apps" => apps(),
             "users" => self.users(),
             "firewall" => firewall(),
-            "drives" => self.drives(),
             "datetime" => datetime(),
             "updates" => updates(),
             _ => about(),
@@ -316,9 +321,8 @@ impl Sys {
             "fw-close" => doors::close(x),
             "fw-new" => { let (name, port) = v.split_once('\n').unwrap_or(("", v)); doors::open(port.trim(), name.trim()) }
 
-            "drive-format" => { self.format = pick; Ok(String::new()) }
-            "part-new" | "part-erase" | "part-delete" | "part-size" | "disk-erase" => drives::change(self.bus()?, id, x, v, drives::FORMATS[self.format.min(drives::FORMATS.len() - 1)].1),
             "driver" => open(&["fable-store", "show", "r", x]),
+            "open-partitions" => open(&["fable-partitions"]),
 
             "ntp" => done(run_long(&["timedatectl", "set-ntp", if on(v) { "true" } else { "false" }])),
             "zone" => done(run_long(&["timedatectl", "set-timezone", &zones().get(pick).ok_or("Unknown time zone")?.0])).inspect(|_| tell_shell(&["reload"])),
@@ -700,68 +704,47 @@ fn said(ports: &str) -> String {
     format!("port {}", all.join(", "))
 }
 
-const LOST: &str = "All files on it are lost for good. This cannot be undone.";
-impl Sys {
-    fn drives(&self) -> Rows {
-        let disks = match self.bus().and_then(drives::disks) { Ok(d) => d, Err(e) => return vec![info("The disks cannot be read", &e)] };
-        let kind = drives::FORMATS[self.format.min(drives::FORMATS.len() - 1)];
-        let mut r = vec![choice("drive-format", "Format", "What new and erased partitions are made for", drives::FORMATS.map(|f| f.0), self.format)];
-        for d in &disks { r.extend(head_first(disk_rows(d, kind.0), &format!("{}, {}", d.name, size(d.size)))) }
-        r
-    }
-}
-fn size(b: u64) -> String { gb(b as f64 / 1024.) }
-fn disk_rows(d: &drives::Disk, kind: &str) -> Rows {
-    let made = format!("It is made for: {kind}.");
-    let mut colour = 1;
-    let mut bar = vec![];
-    let mut r: Rows = d.parts.iter().map(|p| {
-        let of = format!("{}|{}|{}", if p.free() { &d.path } else { &p.path }, p.start, p.size);
-        let dot = if p.free() { 1 } else { colour += 1; colour };
-        bar.push((p.start as f32 / d.size.max(1) as f32, p.size as f32 / d.size.max(1) as f32, dot, p.name.clone()));
-        let big = format!("{:.1}", p.size as f64 / 1e9);
-        let mut row = if p.free() {
-            button(&format!("part-new|{of}"), &p.name, &size(p.size), "New partition…").ask("New partition".into(), &format!("{made} Write how many GB it gets."), "Create", Some(&big), false).name("Name")
-        } else {
-            let more = if p.fixed.is_empty() { String::new() } else { format!(". {}", p.fixed) };
-            button(&format!("part-erase|{of}"), &p.name, &format!("{}{}{}{more}", size(p.size), if p.fs.is_empty() { "" } else { ", " }, p.fs), if p.fixed.is_empty() { "Erase…" } else { "" })
-                .ask(format!("Erase {}, {}?", p.name, size(p.size)), &format!("{LOST} {made} Write a new name for it."), "Erase", Some(""), false)
-        };
-        if !p.free() && p.fixed.is_empty() && !d.table.is_empty() { row = row.second("Delete…", format!("Delete {}, {}?", p.name, size(p.size)), LOST); row.second_ask.as_mut().unwrap().button = "Delete".into() }
-        if p.bends() && !d.table.is_empty() {
-            row.third = "Size…".into();
-            row.third_ask = Some(Ask { title: format!("How many GB for {}?", p.name), text: format!("Up to {:.1} GB fit here. Its files stay, but copy important ones somewhere else first: a power cut in the middle can damage them.", (p.size + p.room) as f64 / 1e9), button: "Change".into(), field: Some(big), ..Default::default() });
-        }
-        row.dot = dot;
-        row
-    }).collect();
-    if !d.fixed() { r.push(button(&format!("disk-erase|{}|0|{}", d.path, d.size), "The whole disk", "Makes one new partition of it", "Erase…").ask(format!("Erase all of {}, {}?", d.name, size(d.size)), &format!("{LOST} {made} Write a name for it."), "Erase", Some(""), false)) }
-    if let Some(f) = r.first_mut() { f.bar = bar }
-    r
-}
-
 fn gb(kb: f64) -> String { format!("{:.1} GB", kb * 1024. / 1e9) }
-fn about() -> Rows {
-    let read = |f: &str| fs::read_to_string(f).unwrap_or_default();
-    let find = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_start_matches([' ', '\t', ':', '=']).trim_matches('"').to_owned()).unwrap_or_default();
-    let host = read("/proc/sys/kernel/hostname").trim().to_owned();
+/// Opens another page.
+fn page(id: &str, sub: &str) -> Row { Row { id: format!("page|{id}"), title: PAGES.iter().find(|p| p.0 == id).map_or(id, |p| p.1).into(), sub: sub.into(), kind: Kind::Page, ..Default::default() } }
+fn read(f: &str) -> String { fs::read_to_string(f).unwrap_or_default().trim().to_owned() }
+/// "HP" and "HP Laptop 15s-eq1xxx" make "HP Laptop 15s": the rest only tells the factory something.
+fn model(maker: &str, product: &str) -> String {
+    let p = product.split_once('-').filter(|(_, code)| code.contains("xx")).map_or(product, |p| p.0);
+    if p.is_empty() || ["To Be Filled", "System Product", "Default string"].iter().any(|n| p.starts_with(n)) { "This computer".into() } else if p.starts_with(maker) { p.into() } else { format!("{maker} {p}") }
+}
+/// For the picture on the General page: whether it is a laptop, its name, and the system.
+pub fn device() -> (bool, String, String) {
+    // The numbers of the SMBIOS standard for everything with a lid.
+    let lid = ["8", "9", "10", "14", "31", "32"].contains(&read("/sys/class/dmi/id/chassis_type").as_str());
     let version = get(&["pacman", "-Q", "fable-session"]);
+    let version = version.split_once(' ').map(|v| v.1.trim().rsplit_once('-').map_or(v.1, |v| v.0).to_owned());
+    (lid, model(&read("/sys/class/dmi/id/sys_vendor"), &read("/sys/class/dmi/id/product_name")), version.map_or("Fable OS".into(), |v| format!("Fable OS {v}")))
+}
+/// The name of whoever is logged in.
+pub fn person() -> String {
+    let (t, id) = (read("/etc/passwd"), uid().to_string());
+    let me: Vec<&str> = t.lines().map(|l| l.split(':').collect()).find(|l: &Vec<&str>| l.get(2) == Some(&id.as_str())).unwrap_or_default();
+    let full = me.get(4).and_then(|g| g.split(',').next()).filter(|n| !n.is_empty());
+    full.or(me.first().copied()).unwrap_or("You").into()
+}
+fn about() -> Rows {
+    let find = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_start_matches([' ', '\t', ':', '=']).trim_matches('"').to_owned()).unwrap_or_default();
+    let host = read("/proc/sys/kernel/hostname");
     let gpu: Value = serde_json::from_str(&get(&["fastfetch", "-c", "none", "-s", "gpu", "--format", "json"])).unwrap_or_default();
     let gpu: Vec<&str> = gpu[0]["result"].as_array().into_iter().flatten().filter_map(|g| g["name"].as_str()).collect();
     let mem = find(&read("/proc/meminfo"), "MemTotal").trim_end_matches(" kB").parse().unwrap_or(0.);
     let disk = get(&["df", "-k", "--output=size,avail", "/"]);
     let disk: Vec<f64> = disk.lines().last().unwrap_or("").split_whitespace().filter_map(|n| n.parse().ok()).collect();
-    let [maker, product] = [read("/sys/class/dmi/id/sys_vendor"), read("/sys/class/dmi/id/product_name")].map(|s| s.trim().to_owned());
-    let model = if product.starts_with(&maker) { product } else { format!("{maker} {product}") };
+    let based = Some(find(&read("/etc/os-release"), "PRETTY_NAME")).filter(|n| n != "Fable OS").unwrap_or("Arch Linux".into());
     let mut r = vec![
-        info("Fable OS", &version.split_once(' ').map_or("Not installed as a package".into(), |v| format!("Version {}", v.1))),
-        info("Based on", &Some(find(&read("/etc/os-release"), "PRETTY_NAME")).filter(|n| n != "Fable OS").unwrap_or("Arch Linux".into())),
-        info("Kernel", read("/proc/sys/kernel/osrelease").trim()),
-        button("host", "Name", &host, "Rename…").head("This computer").ask("Name of this computer".into(), "Other devices see it on the network.", "Save", Some(&host), false),
-        info("Model", &model), info("Processor", &find(&read("/proc/cpuinfo"), "model name")), info("Graphics", &gpu.join(", ")), info("Memory", &gb(mem)),
+        button("host", "Name", &host, "Rename…").ask("Name of this computer".into(), "Other devices see it on the network.", "Save", Some(&host), false),
+        info("Processor", &find(&read("/proc/cpuinfo"), "model name")), info("Graphics", &gpu.join(", ")), info("Memory", &gb(mem)),
     ];
-    if let [size, free] = disk[..] { r.push(info("Storage", &format!("{} free of {}", gb(free), gb(size)))) }
     r.retain(|x| x.kind != Kind::Info || !x.sub.trim().is_empty());
+    if let [size, free] = disk[..] { r.push(button("open-partitions", "Storage", &format!("{} free of {}", gb(free), gb(size)), "Manage…")) }
+    r.extend([page("updates", ""), page("datetime", ""), info("System", &based), info("Kernel", &read("/proc/sys/kernel/osrelease"))]);
+    for r in &mut r { r.gap = r.id == "page|updates" || r.title == "System" }
     r.extend(head_first(drivers::missing().iter().map(|(name, sub, package)| button(&format!("driver|{package}"), name, sub, "Get the driver")).collect(), "Drivers"));
     r
 }
@@ -805,6 +788,11 @@ mod tests {
         let ui = include_str!("../ui/app.slint");
         let list = |name: &str| ui.split_once(name).unwrap().1.split(']').next().unwrap();
         assert_eq!((list("tiles: [").matches('#').count(), list("glyphs: [").matches('"').count() / 2), (PAGES.len(), PAGES.len()));
+        assert!(PAGES[3].0 == "about" && PAGES[11].0 == "users", "app.slint names these two places");
+        assert!(GAPS.iter().all(|g| PAGES[..MAIN].iter().any(|p| p.0 == *g)));
+    }
+    #[test] fn names_computers() {
+        assert_eq!([model("HP", "HP Laptop 15s-eq1xxx"), model("LENOVO", "20XW-X1"), model("ASUS", "System Product Name"), model("", "")], ["HP Laptop 15s", "LENOVO 20XW-X1", "This computer", "This computer"]);
     }
     #[test] fn lists_modes_best_first() {
         let v: Vec<Value> = serde_json::from_str(r#"[{"name":"eDP-1","modes":[{"width":800,"height":600,"refresh":60.0,"current":false},{"width":1366,"height":768,"refresh":60.059,"current":true}]}]"#).unwrap();

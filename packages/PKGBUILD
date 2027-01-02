@@ -1,7 +1,7 @@
 # Builds the Fable OS packages from this checkout: cd packages && makepkg -s
 # FABLE_WM_DIR=<folder> keeps the window manager's sources and build between runs.
 pkgbase=fable-os
-pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-notes fable-terminal fable-login fable-boot fable-os fable-name fable-release fable-live fable-apps fab-connekt fable-tuning)
+pkgname=(fable-art fable-session fable-desktop fable-lens fable-store fable-files fable-settings fable-partitions fable-notes fable-terminal fable-login fable-boot fable-os fable-name fable-release fable-live fable-apps fab-connekt fable-tuning)
 pkgver=0.9.0
 pkgrel=1
 url=https://github.com/Tvnay/fable-os
@@ -29,6 +29,7 @@ build() {
     # Shows a phone on a cable as a folder; also Rust, MIT or Apache-2.0.
     cargo install --quiet --locked --force --version 0.6.0 --bin mtp-mount --root "$srcdir/mtp" mtp-mount
     (cd "$_src/settings" && cargo build --release --locked)
+    (cd "$_src/partitions" && cargo build --release --locked)
     (cd "$_src/notes" && cargo build --release --locked)
     (cd "$_src/terminal" && cargo build --release --locked)
     (cd "$_src/shell" && cargo build --release --locked)
@@ -44,6 +45,7 @@ check() {
     (cd "$_src/store" && cargo test --release --locked)
     (cd "$_src/files" && cargo test --release --locked)
     (cd "$_src/settings" && cargo test --release --locked)
+    (cd "$_src/partitions" && cargo test --release --locked)
     (cd "$_src/notes" && cargo test --release --locked)
     (cd "$_src/terminal" && cargo test --release --locked)
     (cd "$_src/shell" && cargo test --release --locked)
@@ -158,15 +160,27 @@ package_fable-files() {
 package_fable-settings() {
     pkgdesc='Settings of Fable OS: Wi-Fi, Bluetooth, look, display, sound, battery, keyboard, users and updates'
     license=(GPL-3.0-only)
-    depends=(networkmanager bluez-utils libpulse pipewire-audio wlr-randr accountsservice upower pacman-contrib glib2 curl libnotify xkeyboard-config ufw udisks2 ntfsprogs exfatprogs dosfstools btrfs-progs e2fsprogs
+    depends=(networkmanager bluez-utils libpulse pipewire-audio wlr-randr accountsservice upower pacman-contrib glib2 curl libnotify xkeyboard-config ufw udisks2
         "fable-files=$pkgver" "fable-terminal=$pkgver" fastfetch polkit fontconfig libgcc glibc)
-    optdepends=('fable-store: install the updates it finds')
+    optdepends=('fable-store: install the updates it finds' 'fable-partitions: change the partitions of a disk')
     install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-settings" "$pkgdir/usr/bin/fable-settings"
     install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "$_src/session/fable-microphone.service"
-    install -Dm644 -t "$pkgdir/usr/share/applications" "$_src"/settings/fable-{settings,firewall,partitions}.desktop
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$_src"/settings/fable-{settings,firewall}.desktop
     install -Dm644 "$_src/settings/ui/settings.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/fable-settings.svg"
-    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" "$_src"/settings/ui/fable-{firewall,partitions}.svg
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" "$_src/settings/ui/fable-firewall.svg"
     install -Dm644 "$startdir/org.fableos.firewall.policy" "$pkgdir/usr/share/polkit-1/actions/org.fableos.firewall.policy"
+    _anon
+}
+
+package_fable-partitions() {
+    pkgdesc='Partition manager of Fable OS: makes, resizes, renames, erases and deletes partitions'
+    license=(GPL-3.0-only)
+    depends=(udisks2 polkit ntfsprogs exfatprogs dosfstools btrfs-progs e2fsprogs fontconfig libgcc glibc)
+    # They were one program before; its files move here.
+    conflicts=('fable-settings<0.8.1-5')
+    install -Dm755 "${CARGO_TARGET_DIR:-$srcdir/target}/release/fable-partitions" "$pkgdir/usr/bin/fable-partitions"
+    install -Dm644 -t "$pkgdir/usr/share/applications" "$_src/partitions/fable-partitions.desktop"
+    install -Dm644 -t "$pkgdir/usr/share/icons/hicolor/scalable/apps" "$_src/partitions/ui/fable-partitions.svg"
     _anon
 }
 
@@ -214,6 +228,14 @@ package_fable-boot() {
     install -Dm644 -t "$pkgdir/usr/share/plymouth/themes/fable" "$_src"/boot/plymouth/*
     install -Dm644 -t "$pkgdir/usr/share/grub/themes/fable" "$_src"/boot/grub/*
     install -Dm644 "$_src/boot/fable.cfg" "$pkgdir/etc/default/grub.d/fable.cfg"
+    install -Dm755 -t "$pkgdir/etc/grub.d" "$_src/boot/31_fable_menu"
+    cd "$_src/boot/start"
+    local s=$pkgdir/usr/lib/systemd/system
+    install -Dm755 -t "$pkgdir/usr/lib/fable-os" fable-{started,graphics}
+    install -Dm644 -t "$s" fable-started.{path,service}
+    install -Dm644 plymouth-quit.conf "$s/plymouth-quit.service.d/fable.conf"
+    install -d "$s/multi-user.target.wants"
+    ln -s ../fable-started.path "$s/multi-user.target.wants/fable-started.path"
     install -Dm644 "$_src/desktop/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
 
@@ -221,7 +243,7 @@ package_fable-os() {
     pkgdesc='Everything that makes a system Fable OS, with Brave as the browser'
     arch=(any)
     license=(MIT)
-    depends=("fable-session=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-boot=$pkgver" "fable-apps=$pkgver" "fab-connekt=$pkgver" brave-bin fish fastfetch base-devel)
+    depends=("fable-session=$pkgver" "fable-store=$pkgver" "fable-files=$pkgver" "fable-settings=$pkgver" "fable-partitions=$pkgver" "fable-boot=$pkgver" "fable-apps=$pkgver" "fab-connekt=$pkgver" brave-bin fish fastfetch base-devel)
     optdepends=('fable-desktop: the same look for KDE Plasma' 'fable-lens: its lens')
     backup=(etc/xdg/mimeapps.list etc/xdg/fastfetch/config.jsonc)
     install -Dm644 "$startdir/mimeapps.list" "$pkgdir/etc/xdg/mimeapps.list"
@@ -267,7 +289,7 @@ package_fable-release() {
 }
 
 package_fable-tuning() {
-    pkgdesc='Memory, sound priority and shutdown settings of Fable OS'
+    pkgdesc='Memory, sound priority, startup and shutdown settings of Fable OS'
     arch=(any)
     license=(MIT)
     depends=(zram-generator rtkit systemd)
@@ -280,6 +302,8 @@ package_fable-tuning() {
     install -Dm644 oomd.conf "$s/user/slice.d/10-fable-oomd.conf"
     install -Dm644 stop.conf "$s/system.conf.d/10-fable.conf"
     install -Dm644 stop.conf "$s/user.conf.d/10-fable.conf"
+    install -Dm644 NetworkManager.conf "$s/system/NetworkManager.service.d/fable.conf"
+    install -Dm644 ldconfig.conf "$s/system/ldconfig.service.d/fable.conf"
 }
 
 package_fable-live() {

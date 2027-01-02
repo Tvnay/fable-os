@@ -1,0 +1,18 @@
+#!/bin/sh
+# Goes straight to Fable OS when the last start ended at somebody's desktop (fable-started.service writes that down).
+# After a start that did not, the menu is there with the spare kernel and the earlier states. It also stays with other systems to choose from.
+grep -qs "osprober" /boot/grub/grub.cfg.new && exit
+cat <<'EOF'
+if [ "${fable_ok}" = 1 ]; then
+  set fable_ok=0
+  if [ "${env_block}" ]; then
+    save_env -f "${env_block}" fable_ok
+  else
+    save_env fable_ok
+  fi
+  if [ "$?" = 0 ]; then
+    set timeout_style=hidden
+    set timeout=0
+  fi
+fi
+EOF

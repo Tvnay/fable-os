@@ -1,0 +1,12 @@
+#!/bin/sh
+# The graphics driver loads beside everything else, so that nothing has to wait for it but the picture.
+# This waits until the screen's real driver is there, and gives up after 8 seconds for computers that have none.
+ready() {
+    for card in /sys/class/drm/card*[0-9]; do
+        case $(readlink "$card/device/driver") in '' | *simple* | *efi* | *vesa*) continue ;; esac
+        [ "$(cat "$card/device/boot_vga" 2>/dev/null || echo 1)" = 1 ] && return
+    done
+    return 1
+}
+n=0
+until ready || [ $n -ge 160 ]; do sleep 0.05; n=$((n + 1)); done

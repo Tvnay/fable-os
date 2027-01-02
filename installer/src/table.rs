@@ -98,6 +98,12 @@ pub fn gaps(mut taken: Vec<(u64, u64)>, size: u64) -> Vec<(u64, u64)> {
     out
 }
 
+/// The whole megabytes inside a partition that makes way for a new one: start and size.
+pub fn inside(start: u64, size: u64, disk: u64) -> (u64, u64) {
+    let from = start.div_ceil(MB) * MB;
+    (from, ((start + size).min(disk.saturating_sub(MB)) / MB * MB).saturating_sub(from))
+}
+
 /// Puts Fable OS into a piece of free space, with a partition to start from in front of it when the disk has none. An earlier choice makes way.
 pub fn place(disk: &Disk, table: &[Part], start: u64, size: u64) -> Result<Vec<Part>, String> {
     let mut t = table.to_vec();
@@ -145,6 +151,16 @@ mod tests {
         // An old table cannot keep anything.
         let old = Disk { gpt: false, ..disk() };
         assert!(old.table().is_empty() && old.check_table(&disk().table()).is_err());
+    }
+    #[test] fn erases_a_partition_in_place() {
+        // It starts crooked and runs up to the end of the disk, as old tools left them.
+        assert_eq!(inside(5 * MB + 512, 10 * MB, 15 * MB + 512), (6 * MB, 8 * MB));
+        let d = disk();
+        let mut t = place(&d, &d.table(), 162 * GB, 30 * GB).unwrap();
+        let (start, size) = inside(t[1].start, t[1].size, d.size);
+        t[1] = Part { start, size, what: Use::Storage };
+        let (l, lost) = d.changes(&t);
+        assert!(d.check_table(&t).is_ok() && lost && l[0].starts_with("DELETES P2") && l[1].starts_with("Adds Storage"), "{l:?}");
     }
     #[test] fn says_what_happens() {
         let d = disk();

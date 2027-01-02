@@ -8,6 +8,14 @@ The stick starts on computers with UEFI and with BIOS. It opens the desktop with
 
 Secure Boot has to be off: nobody has signed Fable's boot menu.
 
+## Signing it
+
+With the key that signs the packages, so people can check that the image is really yours:
+
+```sh
+gpg --detach-sign fable.iso && sha256sum fable.iso > fable.iso.sha256
+```
+
 ## Trying it
 
 ```sh

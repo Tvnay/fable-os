@@ -4,7 +4,7 @@ mod places;
 #[path = "table.rs"]
 mod table;
 #[allow(unused_imports)] // only the window places new partitions
-pub use table::{Old, Part, Use, gaps, place};
+pub use table::{Old, Part, Use, gaps, inside, place};
 #[allow(unused_imports)] // the window lists them, the root part only checks
 pub use places::{layouts, locales, zones};
 use serde_json::{Value, json};

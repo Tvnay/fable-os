@@ -40,11 +40,7 @@ thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None
 
 /// Runs on the window's thread, from any thread.
 fn colours(ui: &App, t: &theme::Theme) {
-    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
-    c.set_accent(of(t.accent));
-    c.set_side_top(of(t.side[0]));
-    c.set_side_middle(of(t.side[1]));
-    c.set_side_low(of(t.side[2]));
+    ui.global::<C>().set_accent(slint::Color::from_argb_encoded(0xff00_0000 | t.accent));
 }
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || { let ctx = CTX.with_borrow(|c| c.clone()); if let Some(c) = ctx { f(&c) } });

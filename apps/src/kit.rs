@@ -12,11 +12,7 @@ macro_rules! window {
         use ui::*;
         fn colours(ui: &App) {
             let paint = |ui: &App, t: &kit::theme::Theme| {
-                let of = |c: u32| slint::Color::from_argb_encoded(0xff00_0000 | c);
-                let c = ui.global::<C>();
-                c.set_accent(of(t.accent));
-                c.set_side_top(of(t.side[0]));
-                c.set_side_low(of(t.side[2]));
+                ui.global::<C>().set_accent(slint::Color::from_argb_encoded(0xff00_0000 | t.accent));
             };
             paint(ui, kit::theme::current());
             let w = ui.as_weak();

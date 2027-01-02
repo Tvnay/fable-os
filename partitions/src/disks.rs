@@ -1,9 +1,10 @@
-//! Fable Partition Manager: the disks, what is on them, and the changes a person can make. UDisks does the work and asks for the password.
-use crate::radio::Done;
+//! The disks, what is on them, and the changes a person can make. UDisks does the work and asks for the password.
 use std::collections::HashMap;
 use zbus::{blocking::{Connection, Proxy}, zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value}};
 
-const MB: u64 = 1 << 20;
+/// What happened, or why not.
+pub type Done = Result<String, String>;
+pub const MB: u64 = 1 << 20;
 const BUS: &str = "org.freedesktop.UDisks2";
 /// What a new partition can hold: what the person reads, and its name for the tools.
 pub const FORMATS: [(&str, &str); 5] = [("Every computer (exFAT)", "exfat"), ("Fable OS and Linux (ext4)", "ext4"), ("Fable OS and Linux (Btrfs)", "btrfs"), ("Windows (NTFS)", "ntfs"), ("Old devices, TVs and cars (FAT32)", "vfat")];
@@ -21,17 +22,22 @@ pub struct Part {
     /// Why it has to stay as it is.
     pub fixed: &'static str,
     pub mounted: bool,
+    /// How much its files take. Only known while it is open.
+    pub used: Option<u64>,
 }
 impl Part {
     pub fn free(&self) -> bool { self.path.is_empty() }
     /// What can get another size without losing files.
-    pub fn bends(&self) -> bool { self.fixed.is_empty() && ["ext4", "btrfs", "ntfs"].contains(&self.fs.as_str()) }
+    pub fn bends(&self) -> bool { self.fs == "btrfs" && self.fixed == OURS || self.fixed.is_empty() && ["ext4", "btrfs", "ntfs"].contains(&self.fs.as_str()) }
+    /// The smallest size worth trying: its files and some air, which a running system needs more of.
+    pub fn least(&self) -> u64 { let u = self.used.unwrap_or(0); (u + u / 8 + if self.fixed == OURS { 4 << 30 } else { 256 * MB }).min(self.size) }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Disk {
     pub path: String,
     pub name: String,
     pub size: u64,
+    pub usb: bool,
     /// "gpt", "dos", or nothing when the whole disk is one piece.
     pub table: String,
     pub parts: Vec<Part>,
@@ -39,7 +45,9 @@ pub struct Disk {
 impl Disk {
     pub fn fixed(&self) -> bool { self.parts.iter().any(|p| !p.fixed.is_empty() && p.fixed != START) }
 }
-const START: &str = "Computers start from it";
+pub const START: &str = "Computers start from it";
+/// Btrfs can change its size even then.
+pub const OURS: &str = "Fable OS is using it";
 
 type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 struct Seen<'a>(&'a str, &'a HashMap<String, HashMap<String, OwnedValue>>);
@@ -59,15 +67,20 @@ impl Seen<'_> {
         let (fs, usage, mounts) = (self.text("Block", "IdType"), self.text("Block", "IdUsage"), self.mounts());
         let kind = self.text("Partition", "Type").to_lowercase();
         let ours = |m: &String| ["/run/media/", "/media/", "/mnt"].iter().any(|d| m.starts_with(d));
-        let fixed = if mounts.iter().any(|m| !ours(m)) || self.yes("Swapspace", "Active") { "Fable OS is using it" }
+        let fixed = if mounts.iter().any(|m| !ours(m)) || self.yes("Swapspace", "Active") { OURS }
             else if kind == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" || kind == "0xef" { START }
             else if opened { "It is unlocked right now" }
             else if usage == "raid" { "Belongs to a group of disks" }
             else if self.yes("Block", "ReadOnly") { "It cannot be written to" } else { "" };
         let name = [self.text("Block", "IdLabel"), self.text("Partition", "Name")].into_iter().find(|n| !n.is_empty());
         let name = name.unwrap_or_else(|| match (fs.as_str(), usage.as_str()) { _ if fixed == START || mounts.iter().any(|m| ["/boot", "/efi", "/boot/efi"].contains(&m.as_str())) => "Start partition", _ if mounts.iter().any(|m| m == "/") => "Fable OS", ("", _) => "Unknown contents", ("swap", _) => "Swap", (_, "crypto") => "Locked with a password", _ => "No name" }.into());
-        Part { path: self.0.into(), name, fs, start: self.num("Partition", "Offset"), size: self.num("Partition", "Size").max(if self.has("Partition") { 0 } else { self.num("Block", "Size") }), room: 0, fixed, mounted: !mounts.is_empty() }
+        Part { path: self.0.into(), name, fs, start: self.num("Partition", "Offset"), size: self.num("Partition", "Size").max(if self.has("Partition") { 0 } else { self.num("Block", "Size") }), room: 0, fixed, mounted: !mounts.is_empty(), used: mounts.first().and_then(|m| used(m)) }
     }
+}
+
+fn used(mount: &str) -> Option<u64> {
+    let (path, mut s) = (std::ffi::CString::new(mount).ok()?, unsafe { std::mem::zeroed::<libc::statvfs>() });
+    (unsafe { libc::statvfs(path.as_ptr(), &mut s) } == 0).then(|| (s.f_blocks - s.f_bfree) * s.f_frsize)
 }
 
 pub fn disks(bus: &Connection) -> Result<Vec<Disk>, String> {
@@ -90,7 +103,7 @@ fn read(all: &Objects) -> Vec<Disk> {
         // shortcut: no free space on old disks with partitions inside a partition, add it when somebody still has one.
         let nested = seen.iter().any(|p| p.path("Partition", "Table") == d.0 && p.yes("Partition", "IsContainer"));
         if table.is_empty() && !d.text("Block", "IdType").is_empty() { parts.push(d.part(opened(d.0))) } else if !nested { parts = with_gaps(parts, if table.is_empty() { 0 } else { size }) }
-        Some(Disk { path: d.0.into(), name: if name.is_empty() { "Disk".into() } else { name }, size, table, parts })
+        Some(Disk { path: d.0.into(), name: if name.is_empty() { "Disk".into() } else { name }, size, usb: drive.text("Drive", "ConnectionBus") == "usb" || drive.yes("Drive", "Removable"), table, parts })
     }).collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     out
@@ -161,7 +174,8 @@ pub fn change(bus: &Connection, what: &str, id: &str, v: &str, fs: &str) -> Done
     }
     let d = all.iter().find(|d| d.path == path || d.parts.iter().any(|p| p.path == path)).ok_or(moved)?;
     let p = d.parts.iter().find(|p| p.start == start && p.size == size && (p.path == path || p.free() && d.path == path)).ok_or(moved)?;
-    if !p.fixed.is_empty() { return Err(p.fixed.into()) }
+    let ours = p.fixed == OURS && what == "part-size" && p.bends();
+    if !p.fixed.is_empty() && !ours { return Err(p.fixed.into()) }
     let shut = || if p.mounted { ask(bus, path, "Filesystem", "Unmount", &none) } else { Ok(()) };
     match what {
         "part-new" if p.free() => {
@@ -178,6 +192,12 @@ pub fn change(bus: &Connection, what: &str, id: &str, v: &str, fs: &str) -> Done
             ask(bus, path, "Block", "Format", &(fs, format(&name, fs)))?;
             Ok("It is empty and ready".into())
         }
+        "part-name" if !p.free() => {
+            let name = label(v, &p.fs)?;
+            shut()?;
+            ask(bus, path, "Filesystem", "SetLabel", &(name, &none))?;
+            Ok("It has its new name".into())
+        }
         "part-delete" if !p.free() => {
             shut()?;
             ask(bus, path, "Partition", "Delete", &none)?;
@@ -186,12 +206,14 @@ pub fn change(bus: &Connection, what: &str, id: &str, v: &str, fs: &str) -> Done
         "part-size" if p.bends() => {
             let new = gigabytes(v).ok_or("Write the size in GB, like 50")?.min((p.size + p.room) / MB * MB);
             if new == p.size { return Ok(String::new()) }
-            shut()?;
+            if new < p.least() { return Err(format!("It needs at least {:.1} GB", p.least() as f64 / 1e9)) }
+            if !ours { shut()? }
             let call = |method: &str| ask(bus, path, "Filesystem", method, &none);
             let files = |to: u64| {
                 let resize = || ask(bus, path, "Filesystem", "Resize", &(to, &none));
                 match p.fs.as_str() {
                     // Btrfs changes its size only while it is open.
+                    "btrfs" if ours => resize(),
                     "btrfs" => { call("Mount")?; let done = resize(); call("Unmount")?; done }
                     // Changed NTFS waits for a check by Windows, and nothing opens it before that.
                     "ntfs" => { call("Repair")?; resize()?; call("Repair") }
@@ -200,11 +222,19 @@ pub fn change(bus: &Connection, what: &str, id: &str, v: &str, fs: &str) -> Done
             };
             let border = || ask(bus, path, "Partition", "Resize", &(new, &none));
             // Files first, then the border around them. This fails, and changes nothing, when they do not fit.
-            if new < p.size { files(new)?; border()?; } else { border()?; files(0)?; }
+            if new < p.size { files(new)?; border().or_else(|e| { files(0)?; Err(e) })?; } else { border()?; files(0)?; }
             Ok("Done. All files are still there.".into())
         }
         _ => Err(moved.into()),
     }
+}
+
+/// Opens a partition and says where its files are.
+pub fn open(bus: &Connection, path: &str) -> Done {
+    let face = Proxy::new(bus, BUS, path, format!("{BUS}.Filesystem")).map_err(why)?;
+    let mounts: Vec<Vec<u8>> = face.get_property("MountPoints").map_err(why)?;
+    if let Some(m) = mounts.first() { return Ok(String::from_utf8_lossy(m).trim_end_matches('\0').into()) }
+    face.call("Mount", &(Options::new(),)).map_err(why)
 }
 
 #[cfg(test)]
@@ -235,6 +265,8 @@ mod tests {
         for (mount, kind, usage) in [("/", "", "filesystem"), ("/home", "", ""), ("/boot", "", ""), ("", "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", ""), ("", "", "raid"), ("/mediator", "", "")] { assert!(!part(mount, kind, usage).fixed.is_empty(), "{mount}{kind}{usage}") }
         for mount in ["", "/run/media/asha/USB"] { let p = part(mount, "", "filesystem"); assert_eq!((p.fixed, p.mounted, p.size), ("", !mount.is_empty(), GB)) }
         let disk = |fixed| Disk { parts: vec![Part { fixed, ..Default::default() }], ..Default::default() };
+        let p = Part { fs: "btrfs".into(), fixed: OURS, size: 200 * GB, used: Some(40 * GB), ..Default::default() };
+        assert!(p.bends() && p.least() == 49 * GB && !Part { fs: "ext4".into(), ..p.clone() }.bends() && !Part { fixed: START, ..p }.bends());
         assert!(disk("Fable OS is using it").fixed() && !disk(START).fixed() && !disk("").fixed());
     }
     #[test]

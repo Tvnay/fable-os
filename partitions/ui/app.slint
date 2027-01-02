@@ -1,0 +1,210 @@
+import { LineEdit, ComboBox, Slider, ScrollView, Palette, Spinner } from "std-widgets.slint";
+import { Frame, Lights, Grip, Edges } from "../../kit/frame.slint";
+export { Frame }
+
+export struct Drive { name: string, sub: string, usb: bool }
+export struct Piece { name: string, sub: string, at: float, share: float, used: float, tone: color, free: bool, locked: bool }
+export struct Fact { name: string, value: string }
+// What can be done with the chosen piece. Sizes in GB.
+export struct Can { new: bool, open: bool, size: bool, name: bool, erase: bool, delete: bool, whole: bool, least: float, most: float, now: float }
+
+global C {
+    out property <color> page: #1f1f21;
+    out property <color> side: #29292c;
+    out property <color> card: #2a2a2d;
+    out property <color> text: #ffffff;
+    out property <color> dim: #a9a9b0;
+    out property <color> accent: #0a6fe8;
+    out property <color> danger: #d0342c;
+}
+component Label inherits Text { color: C.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+    forward-focus: f;
+    property <color> base: danger ? C.danger : C.accent;
+    height: 28px; width: max(70px, l.preferred-width + 28px); border-radius: 14px;
+    background: strong ? (t.has-hover ? base.brighter(0.2) : base) : t.pressed ? #ffffff40 : t.has-hover ? #ffffff30 : #ffffff1f;
+    opacity: enabled ? 1 : 0.4; border-width: f.has-focus ? 2px : 0px; border-color: #ffffff;
+    accessible-role: button; accessible-label: text; accessible-enabled: enabled; accessible-action-default => { if root.enabled { root.clicked(); } }
+    l := Label { x: 0; width: 100%; height: 100%; text: root.text; horizontal-alignment: center; font-weight: 500; }
+    f := FocusScope { enabled: root.enabled; key-pressed(e) => { if e.text == Key.Return || e.text == " " { root.clicked(); return accept; } reject } }
+    t := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+}
+component DriveIcon inherits Rectangle {
+    in property <bool> usb;
+    width: 30px; height: 30px;
+    if !usb: Rectangle { x: 1px; y: 6px; width: 28px; height: 18px; border-radius: 4px; background: @linear-gradient(180deg, #d6d8de, #8d9099);
+        Rectangle { x: 20px; y: 12px; width: 4px; height: 2.5px; border-radius: 1px; background: #30d158; } }
+    if usb: Rectangle { x: 10px; y: 9px; width: 11px; height: 19px; border-radius: 3px; background: @linear-gradient(180deg, #f0f1f4, #a9abb3); }
+    if usb: Rectangle { x: 12px; y: 2px; width: 7px; height: 7px; background: #8d9099; }
+}
+
+export component App inherits Window {
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    title: "Fable Partition Manager"; icon: @image-url("fable-partitions.svg");
+    preferred-width: 900px; preferred-height: 560px; min-width: 700px; min-height: 440px;
+    no-frame: true; background: transparent; default-font-size: 13px;
+    in property <[Drive]> drives;
+    in property <int> drive;
+    in property <[Piece]> pieces;
+    in property <int> piece;
+    in property <[Fact]> facts;
+    in property <string> note;
+    in property <Can> can;
+    in property <[string]> formats;
+    in property <bool> busy;
+    in property <string> status;
+    in property <bool> failed;
+    // The open question: 1 new, 2 size, 3 name, 4 erase, 5 delete, 6 erase the whole disk.
+    in-out property <int> sheet;
+    callback pick-drive(int);
+    callback pick(int);
+    callback open-files();
+    callback do(int, string, int, string);
+    property <string> here: pieces.length > 0 ? pieces[piece].name : "";
+    property <string> disk: drives.length > 0 ? drives[drive].name : "";
+    property <bool> has-name: sheet == 1 || sheet == 3 || sheet == 4 || sheet == 6;
+    property <bool> has-format: sheet == 1 || sheet == 4 || sheet == 6;
+    property <bool> has-size: sheet == 1 || sheet == 2;
+    function gb(v: float) -> string { return round(v * 10) / 10; }
+    function ask(what: int) {
+        sheet = what;
+        name.text = what == 3 ? here : "";
+        format.current-index = 0;
+        amount.value = can.now; size.text = gb(can.now);
+        if what == 5 { no.focus(); } else if has-name { name.focus(); name.select-all(); } else { size.focus(); size.select-all(); }
+    }
+    function done() { root.do(sheet, name.text, format.current-index, has-size ? size.text : ""); sheet = 0; }
+
+    Rectangle {
+        background: C.page; border-radius: Frame.full ? 0px : 16px; clip: true; border-width: Frame.full ? 0px : 1px; border-color: #ffffff26;
+        Grip { }
+        HorizontalLayout {
+            VerticalLayout {
+                width: 232px; padding: 8px;
+                Rectangle {
+                    background: C.side; border-radius: 11px; border-width: 1px; border-color: #ffffff12; clip: true;
+                    Grip { }
+                    VerticalLayout {
+                        padding: 9px; alignment: start;
+                        HorizontalLayout { height: 30px; alignment: start; Lights { } }
+                        Label { height: 30px; text: "  Disks"; color: C.dim; font-size: 11.5px; font-weight: 600; }
+                        for d[i] in root.drives: Rectangle {
+                            height: 46px; border-radius: 9px; background: i == root.drive ? C.accent : t.has-hover ? #ffffff12 : transparent;
+                            accessible-role: list-item; accessible-label: d.name + ", " + d.sub; accessible-item-selected: i == root.drive; accessible-action-default => { root.pick-drive(i); }
+                            t := TouchArea { clicked => { root.pick-drive(i); } }
+                            HorizontalLayout {
+                                padding-left: 8px; padding-right: 8px; spacing: 9px;
+                                VerticalLayout { alignment: center; DriveIcon { usb: d.usb; } }
+                                VerticalLayout { alignment: center; horizontal-stretch: 1; Label { text: d.name; font-weight: 600; } Label { text: d.sub; font-size: 11px; color: i == root.drive ? #ffffffd0 : C.dim; } }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                HorizontalLayout {
+                    height: 52px; padding-left: 12px; padding-right: 20px; spacing: 12px;
+                    Text { text: root.disk; color: C.text; font-size: 15px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                    if root.busy: VerticalLayout { alignment: center; Spinner { width: 18px; height: 18px; indeterminate: true; } }
+                    VerticalLayout { alignment: center; Btn { text: "Erase Disk…"; enabled: root.can.whole && !root.busy; clicked => { root.ask(6); } } }
+                }
+                ScrollView {
+                    vertical-stretch: 1; content-width: self.visible-width; content-height: body.preferred-height;
+                    body := VerticalLayout {
+                        width: parent.visible-width; padding-left: 12px; padding-right: 20px; padding-bottom: 16px; spacing: 14px; alignment: start;
+                        if root.pieces.length == 0 && root.disk != "": Text { text: "This disk is empty. Press Erase Disk to get it ready."; color: C.dim; wrap: word-wrap; }
+                        // The disk from left to right. What is filled is used.
+                        Rectangle {
+                            height: root.pieces.length == 0 ? 0px : 74px;
+                            for p[i] in root.pieces: Rectangle {
+                                x: p.at * parent.width; width: max(10px, p.share * parent.width - 3px); height: 100%; border-radius: 10px; clip: true;
+                                background: p.free ? #ffffff14 : p.tone.darker(1.1); 
+                                accessible-role: list-item; accessible-label: p.name + ", " + p.sub; accessible-item-selected: i == root.piece; accessible-action-default => { root.pick(i); }
+                                if !p.free: Rectangle { x: 0; width: parent.width * (p.used < 0 ? 1 : p.used); background: p.tone; }
+                                if self.width > 64px: VerticalLayout { padding-left: 11px; padding-right: 6px; alignment: center; spacing: 2px; Label { text: p.name; font-weight: 600; } Label { text: p.sub; font-size: 11.5px; color: #ffffffd8; } }
+                                Rectangle { border-radius: 10px; border-width: i == root.piece ? 3px : pt.has-hover ? 1.5px : 0px; border-color: #ffffff; }
+                                pt := TouchArea { clicked => { root.pick(i); } }
+                            }
+                        }
+                        if root.pieces.length > 0: HorizontalLayout {
+                            spacing: 8px; alignment: start;
+                            if root.can.new: Btn { strong: true; text: "New Partition…"; enabled: !root.busy; clicked => { root.ask(1); } }
+                            if root.can.open: Btn { text: "Open"; enabled: !root.busy; clicked => { root.open-files(); } }
+                            if root.can.size: Btn { text: "Resize…"; enabled: !root.busy; clicked => { root.ask(2); } }
+                            if root.can.name: Btn { text: "Rename…"; enabled: !root.busy; clicked => { root.ask(3); } }
+                            if root.can.erase: Btn { text: "Erase…"; enabled: !root.busy; clicked => { root.ask(4); } }
+                            if root.can.delete: Btn { text: "Delete…"; enabled: !root.busy; clicked => { root.ask(5); } }
+                        }
+                        // The same as a list: small pieces are hard to hit above.
+                        Rectangle {
+                            background: C.card; border-radius: 12px; clip: true;
+                            VerticalLayout { for p[i] in root.pieces: Rectangle {
+                                height: 38px; background: i == root.piece ? #ffffff1c : rt.has-hover ? #ffffff0c : transparent;
+                                rt := TouchArea { clicked => { root.pick(i); } }
+                                if i > 0: Rectangle { x: 14px; y: 0; width: parent.width - 28px; height: 1px; background: #ffffff14; }
+                                HorizontalLayout {
+                                    padding-left: 14px; padding-right: 14px; spacing: 11px;
+                                    VerticalLayout { alignment: center; Rectangle { width: 12px; height: 12px; border-radius: 3.5px; background: p.free ? #ffffff38 : p.tone; } }
+                                    Label { text: p.name; horizontal-stretch: 1; }
+                                    if p.locked: Label { text: "In use"; color: C.dim; font-size: 11.5px; }
+                                    Label { text: p.sub; color: C.dim; horizontal-alignment: right; }
+                                }
+                            } }
+                        }
+                        if root.pieces.length > 0: Text { text: root.here; color: C.text; font-size: 15px; font-weight: 700; overflow: elide; }
+                        if root.pieces.length > 0: Rectangle {
+                            background: C.card; border-radius: 12px;
+                            VerticalLayout {
+                                padding: 14px; spacing: 9px;
+                                for f in root.facts: HorizontalLayout { Label { text: f.name; horizontal-stretch: 1; } Label { text: f.value; color: C.dim; horizontal-alignment: right; } }
+                                if root.note != "": Text { text: root.note; color: C.dim; font-size: 12px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+                if root.status != "": Rectangle {
+                    background: root.failed ? #6e2a2a : #37373b;
+                    HorizontalLayout { padding: 10px; padding-left: 14px; padding-right: 20px; Text { text: root.status; color: C.text; wrap: word-wrap; accessible-role: text; accessible-label: self.text; } }
+                }
+            }
+        }
+        Rectangle {
+            visible: root.sheet > 0; background: #00000080;
+            TouchArea { scroll-event(e) => { accept } }
+            Rectangle {
+                width: min(420px, parent.width - 40px); height: box.preferred-height; border-radius: 20px; background: #323236; border-width: 1px; border-color: #ffffff2e;
+                accessible-role: groupbox; accessible-label: title.text;
+                FocusScope { key-pressed(e) => { if e.text == Key.Escape { root.sheet = 0; return accept; } reject } 
+                box := VerticalLayout {
+                    padding: 20px; spacing: 12px;
+                    title := Text { color: C.text; font-size: 15px; font-weight: 700; wrap: word-wrap;
+                        text: root.sheet == 1 ? "New partition" : root.sheet == 2 ? "Resize “" + root.here + "”" : root.sheet == 3 ? "Rename “" + root.here + "”" : root.sheet == 4 ? "Erase “" + root.here + "”?" : root.sheet == 5 ? "Delete “" + root.here + "”?" : "Erase all of “" + root.disk + "”?"; }
+                    if root.sheet == 2 || root.sheet >= 4: Text { color: root.sheet == 2 ? C.dim : #ffb4ae; font-size: 12.5px; wrap: word-wrap;
+                        text: root.sheet == 2 ? "Its files stay. Copy important ones somewhere else first: a power cut in the middle can damage them." : "All files on it are lost for good. This cannot be undone."; }
+                    HorizontalLayout { visible: root.has-name; height: root.has-name ? 28px : 0px; Label { width: 84px; text: "Name"; }
+                        name := LineEdit { horizontal-stretch: 1; accessible-label: "Name"; accepted => { if root.sheet == 3 { root.done(); } } } }
+                    HorizontalLayout { visible: root.has-format; height: root.has-format ? 28px : 0px; Label { width: 84px; text: "Made for"; }
+                        format := ComboBox { horizontal-stretch: 1; model: root.formats; accessible-label: "Made for"; } }
+                    HorizontalLayout { visible: root.has-size; height: root.has-size ? 28px : 0px; spacing: 8px; Label { width: 76px; text: "Size"; }
+                        amount := Slider { horizontal-stretch: 1; minimum: root.can.least; maximum: root.can.most; accessible-label: "Size"; changed(v) => { size.text = root.gb(v); } }
+                        size := LineEdit { width: 84px; horizontal-alignment: right; accessible-label: "Size in GB"; accepted => { root.done(); } edited(t) => { if t.is-float() { amount.value = max(root.can.least, min(root.can.most, t.to-float())); } } }
+                        Label { text: "GB"; } }
+                    if root.has-size: Label { height: 16px; color: C.dim; font-size: 11.5px; horizontal-alignment: right; text: (root.can.least > 0 ? "From " + root.gb(root.can.least) + " to " : "Up to ") + root.gb(root.can.most) + " GB"; }
+                    HorizontalLayout {
+                        spacing: 8px; alignment: end;
+                        no := Btn { text: "Cancel"; clicked => { root.sheet = 0; } }
+                        Btn { strong: true; danger: root.sheet >= 4; text: root.sheet == 1 ? "Create" : root.sheet == 2 ? "Resize" : root.sheet == 3 ? "Rename" : root.sheet == 5 ? "Delete" : "Erase"; clicked => { root.done(); } }
+                    }
+                }
+                }
+            }
+        }
+        Edges { }
+    }
+}

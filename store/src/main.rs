@@ -2,9 +2,8 @@ mod aur;
 mod images;
 mod index;
 mod ops;
-#[allow(dead_code)] // the shell uses the rest
-#[path = "../../shell/src/theme.rs"]
-mod theme;
+#[path = "../../kit/frame.rs"]
+mod frame;
 
 use index::{App as Entry, Index, Kind, Source};
 use ops::Update;
@@ -21,6 +20,10 @@ const POPULAR: &[&str] = &["brave-bin", "vlc", "gimp", "libreoffice-fresh", "obs
     "telegram-desktop", "signal-desktop", "godot", "chromium", "qbittorrent", "handbrake", "darktable", "lutris", "discord", "keepassxc", "firefox", "mpv"];
 const CATEGORIES: &[(&str, &str)] = &[("Trending", ""), ("Popular", ""), ("Internet", ";Network;"), ("Sound & video", ";AudioVideo;"), ("Graphics", ";Graphics;"), ("Games", ";Game;"), ("Office", ";Office;"), ("Development", ";Development;"), ("Tools", ";Utility;")];
 
+/// Apps in the big picture on the home page, and the two smaller ones beside it: title, text, category, apps.
+const POSTERS: &[&str] = &["PhotoCraft", "WordCraft", "FilmCraft", "VLC media player", "Craft Anything"];
+const TOPICS: &[(&str, &str, &str, [&str; 3])] = &[("Time to play", "Games and launchers", "Games", ["steam", "lutris", "godot"]), ("Make something", "Draw, paint and design", "Graphics", ["krita", "inkscape", "blender"])];
+
 enum Ask { Remove(Kind, String, String), UpdateAll }
 
 struct State {
@@ -29,11 +32,6 @@ struct State {
 }
 struct Ctx { ui: App, s: RefCell<State> }
 thread_local! { static CTX: RefCell<Option<Rc<Ctx>>> = const { RefCell::new(None) }; }
-
-fn colours(ui: &App, t: &theme::Theme) {
-    let (c, of) = (ui.global::<C>(), |rgb: u32| slint::Color::from_argb_encoded(0xff00_0000 | rgb));
-    c.set_accent(of(t.accent));
-}
 
 /// Runs on the window's thread, from any thread.
 fn on_ui(f: impl FnOnce(&Rc<Ctx>) + Send + 'static) {
@@ -72,13 +70,43 @@ impl State {
         let icon = self.icon(i);
         let e = self.index.app(i);
         let picked = self.picked(i, &e);
+        let group = CATEGORIES[2..].iter().find(|c| e.cats.contains(c.1)).map_or("", |c| c.0);
         let s = self.source(i);
         let many = e.sources().filter(|s| s.kind == Kind::Aur).count() > 1;
         Row {
-            app: i as i32, title: e.title.into(), summary: e.summary.into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), letter: letter(e.title),
+            app: i as i32, title: e.title.into(), summary: e.summary.into(), group: group.into(), from: label(&s, false), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), letter: letter(e.title),
             sources: strings(e.sources().map(|s| label(&s, many))), picked: picked as i32, installed: self.installed.contains_key(s.id), aur: s.kind == Kind::Aur, image: s.kind == Kind::Image,
         }
     }
+}
+
+/// The strongest colour of an icon, dark enough for white text on it.
+fn tint(icon: Option<&Image>) -> slint::Color {
+    let px = icon.and_then(|i| i.to_rgba8());
+    let mut sum = [0f32; 4];
+    for p in px.iter().flat_map(|p| p.as_slice()) {
+        let c = [p.r, p.g, p.b].map(|v| v as f32);
+        let (most, least) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let w = (most - least) * (most - least) * p.a as f32;
+        for (s, c) in sum.iter_mut().zip(c) { *s += c * w }
+        sum[3] += w;
+    }
+    if sum[3] < 1. { return slint::Color::from_rgb_u8(0x35, 0x5f, 0x8f) }
+    let c = [sum[0], sum[1], sum[2]].map(|v| v / sum[3]);
+    let light = (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]).max(1.);
+    let c = c.map(|v| (v * (92. / light).min(1.)) as u8);
+    slint::Color::from_rgb_u8(c[0], c[1], c[2])
+}
+/// A screenshot from the maker of the app, in the size the page shows it.
+fn shot(url: &str) -> Option<slint::SharedPixelBuffer<slint::Rgb8Pixel>> {
+    let out = std::process::Command::new("curl").args(["-fsSL", "--proto", "=https", "--max-time", "20", "--max-filesize", "12M", "-A", "fable-store", "--"]).arg(url).output().ok()?;
+    let mut r = image::ImageReader::new(std::io::Cursor::new(out.stdout)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(8000), Some(8000));
+    r.limits(limits);
+    let i = r.decode().ok()?;
+    let i = if i.height() > 540 { i.thumbnail(1600, 540) } else { i }.into_rgb8();
+    Some(slint::SharedPixelBuffer::clone_from_slice(&i, i.width(), i.height()))
 }
 
 /// Arch ships its catalogue icons as JPEG XL, which Slint cannot read.
@@ -136,6 +164,9 @@ fn find(words: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
 }
 
 /// Rows are made only when the list scrolls to them, so 1,000 installed packages cost nothing until seen.
+fn trending(x: &Index) -> Vec<usize> { index::TRENDING.iter().filter_map(|t| x.find(Kind::Repo, t.0).or_else(|| x.find(Kind::Aur, &format!("{}-bin", t.0))).map(|f| f.0)).collect() }
+fn popular(x: &Index) -> Vec<usize> { POPULAR.iter().filter_map(|p| x.find(Kind::Repo, p).map(|f| f.0)).collect() }
+
 struct Rows(Rc<Ctx>, Vec<usize>);
 impl slint::Model for Rows {
     type Data = Row;
@@ -148,6 +179,9 @@ impl Ctx {
     fn show_list(self: &Rc<Self>, keep_place: bool) {
         let (ui, tab) = (&self.ui, self.ui.get_tab());
         if !keep_place { ui.set_scroll(0.0) }
+        let home = tab == 0 && self.s.borrow().query.trim().is_empty() && self.s.borrow().index.len() > 0;
+        ui.set_home(home);
+        if home { return self.show_home() }
         if tab == 2 { return self.show_updates() }
         let mut s = self.s.borrow_mut();
         let x = s.index.clone();
@@ -160,8 +194,8 @@ impl Ctx {
             v.sort();
             v.into_iter().map(|v| v.2).collect()
         } else if !q.is_empty() { x.search(&q, 80) }
-        else if ui.get_category() == 0 { index::TRENDING.iter().filter_map(|t| x.find(Kind::Repo, t.0).or_else(|| x.find(Kind::Aur, &format!("{}-bin", t.0))).map(|f| f.0)).collect() }
-        else if ui.get_category() == 1 { POPULAR.iter().filter_map(|p| x.find(Kind::Repo, p).map(|f| f.0)).collect() }
+        else if ui.get_category() == 0 { trending(&x) }
+        else if ui.get_category() == 1 { popular(&x) }
         else {
             let cat = CATEGORIES[ui.get_category() as usize].1;
             let mut v: Vec<(String, usize)> = (0..x.len()).filter(|&i| x.app(i).cats.contains(cat)).map(|i| (x.app(i).title.to_lowercase(), i)).collect();
@@ -175,6 +209,24 @@ impl Ctx {
         ui.set_message(message.into());
         ui.set_rows(ModelRc::new(Rows(self.clone(), list)));
     }
+    fn show_home(self: &Rc<Self>) {
+        let mut s = self.s.borrow_mut();
+        let x = s.index.clone();
+        let (new, known) = (trending(&x), popular(&x));
+        let posters: Vec<Poster> = POSTERS.iter().filter_map(|t| new.iter().chain(&known).find(|&&i| x.app(i).title == *t)).map(|&i| Poster { tint: tint(s.icon(i).as_ref()), row: s.row(i) }).collect();
+        let topics: Vec<Topic> = TOPICS.iter().filter_map(|(title, text, cat, apps)| {
+            let category = CATEGORIES.iter().position(|c| c.0 == *cat)?;
+            let icons: Vec<Image> = apps.iter().filter_map(|p| x.find(Kind::Repo, p)).filter_map(|f| s.icon(f.0)).collect();
+            Some(Topic { title: (*title).into(), text: (*text).into(), category: category as i32, tint: self.ui.invoke_tone(category as i32), icons: ModelRc::new(VecModel::from(icons)) })
+        }).collect();
+        let message = if s.preparing { "Preparing the catalogue. This takes a few seconds the first time." } else { "" };
+        drop(s);
+        self.ui.set_message(message.into());
+        self.ui.set_posters(ModelRc::new(VecModel::from(posters)));
+        self.ui.set_topics(ModelRc::new(VecModel::from(topics)));
+        let shelf = |title: &str, category, apps| Shelf { title: title.into(), category, rows: ModelRc::new(Rows(self.clone(), apps)) };
+        self.ui.set_shelves(ModelRc::new(VecModel::from(vec![shelf("Trending apps", 0, new), shelf("Popular apps", 1, known)])));
+    }
     fn show_updates(self: &Rc<Self>) {
         let mut s = self.s.borrow_mut();
         let ups = s.updates.clone();
@@ -186,7 +238,7 @@ impl Ctx {
             let title = found.map_or(u.id.as_str(), |i| x.app(i).title);
             let from = match u.kind { Kind::Repo => "System", Kind::Flat => "Flathub", _ => "AUR" };
             Row { app: -(n as i32) - 1, title: title.into(), letter: letter(title), summary: if u.old.is_empty() { u.new.clone() } else { format!("{}  →  {}", u.old, u.new) }.into(),
-                has_icon: icon.is_some(), icon: icon.unwrap_or_default(), sources: strings([from.into()]), picked: 0, installed: true, aur: u.kind == Kind::Aur, image: false }
+                group: "".into(), from: from.into(), has_icon: icon.is_some(), icon: icon.unwrap_or_default(), sources: strings([from.into()]), picked: 0, installed: true, aur: u.kind == Kind::Aur, image: false }
         }).collect();
         self.ui.set_message("".into());
         self.ui.set_problems(s.problems.join("\n").into());
@@ -205,8 +257,9 @@ impl Ctx {
     }
     fn show_app(self: &Rc<Self>, i: usize) {
         let mut s = self.s.borrow_mut();
-        s.open = Some(i);
+        let other = s.open.replace(i) != Some(i) || self.ui.get_page() == 0;
         let row = s.row(i);
+        let colour = tint(s.icon(i).as_ref());
         let src = s.source(i);
         let from = match src.kind { Kind::Repo => format!("The {} repository, checked and signed by its maintainers", src.origin), Kind::Flat => "Flathub, runs in its own sandbox".into(), Kind::Aur => "The AUR, uploaded by a community member".into(), Kind::Image => "A file from outside the store, which nobody checked".into() };
         let mut facts = vec![("Version", src.version.to_string()), ("Comes from", from), if src.kind == Kind::Image { ("File", src.origin.into()) } else { ("Package", src.id.into()) }];
@@ -217,7 +270,25 @@ impl Ctx {
         }
         facts.retain(|f| !f.1.is_empty());
         self.ui.set_facts(ModelRc::new(VecModel::from_iter(facts.into_iter().map(|(n, v)| Fact { name: n.into(), value: v.into() }))));
+        self.ui.set_opens(row.installed && (row.image || ops::launcher(src.kind, src.id).is_some()));
         self.ui.set_app(row);
+        let x = s.index.clone();
+        drop(s);
+        if !other { return }
+        self.ui.set_tint(colour);
+        self.ui.set_about("".into());
+        self.ui.set_shots(Default::default());
+        self.ui.set_shots_coming(false);
+        std::thread::spawn(move || {
+            let here = move |c: &Rc<Ctx>| c.s.borrow().open == Some(i) && c.ui.get_page() > 0;
+            let (about, urls) = index::details(&x.app(i));
+            drop(x);
+            let coming = !urls.is_empty();
+            on_ui(move |c| if here(c) { c.ui.set_about(about.into()); c.ui.set_shots_coming(coming) });
+            let all: Vec<_> = urls.into_iter().map(|u| std::thread::spawn(move || shot(&u))).collect();
+            let all: Vec<_> = all.into_iter().filter_map(|t| t.join().ok().flatten()).collect();
+            on_ui(move |c| if here(c) { c.ui.set_shots(ModelRc::new(VecModel::from_iter(all.into_iter().map(Image::from_rgb8)))); c.ui.set_shots_coming(false) });
+        });
     }
     fn refresh(self: &Rc<Self>) {
         self.s.borrow_mut().installed = ops::installed();
@@ -378,17 +449,18 @@ impl Ctx {
             });
         });
     }
-    /// Starts an AppImage. One that ends at once with an error is worth a word.
+    /// Starts an app. An AppImage that ends at once with an error is worth a word.
     fn launch(self: &Rc<Self>, app: i32) {
         let Some(i) = self.entry(app) else { return };
-        let (id, title) = { let s = self.s.borrow(); (s.source(i).id.to_string(), s.index.app(i).title.to_string()) };
+        let (kind, id, title) = { let s = self.s.borrow(); let o = s.source(i); (o.kind, o.id.to_string(), s.index.app(i).title.to_string()) };
         self.ui.set_failed(false);
         self.ui.set_status(format!("Opening {title}…").into());
         std::thread::spawn(move || {
             let tell = |why: Option<String>| on_ui(move |c| if !c.ui.get_busy() { c.ui.set_failed(why.is_some()); c.ui.set_status(why.map_or(String::new(), |w| format!("Could not open {title}: {w}")).into()) });
-            let mut child = match images::start(&id) { Ok(c) => c, Err(e) => return tell(Some(e.to_string())) };
+            let start = if kind == Kind::Image { images::start(&id) } else { ops::open(kind, &id) };
+            let mut child = match start { Ok(c) => c, Err(e) => return tell(Some(e.to_string())) };
             let early = (0..50).find_map(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); child.try_wait().ok().flatten() });
-            tell(early.filter(|s| !s.success()).map(|_| "It stopped at once. The file may be damaged or made for another kind of computer".into()));
+            tell(early.filter(|s| !s.success()).map(|_| if kind == Kind::Image { "It stopped at once. The file may be damaged or made for another kind of computer" } else { "It stopped at once" }.into()));
             let _ = child.wait();
         });
     }
@@ -397,8 +469,7 @@ impl Ctx {
 fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     slint::set_xdg_app_id("fable-store")?;
-    colours(&ui, theme::current());
-    theme::watch(|t| on_ui(move |c| colours(&c.ui, t)));
+    frame::frame!(ui);
     ui.set_categories(strings(CATEGORIES.iter().map(|c| c.0.into())));
     if let Ok(o) = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", "monospace"]).output() { ui.set_mono(String::from_utf8_lossy(&o.stdout).as_ref().into()) }
     let file = show.filter(|s| s.0 == Kind::Image).map(|s| PathBuf::from(s.1));
@@ -410,7 +481,7 @@ fn window(updates: bool, show: Option<(Kind, &str)>) -> Result<(), slint::Platfo
     macro_rules! on { ($set:ident, |$c:ident $(, $a:ident)*| $body:expr) => {{ let w = Rc::downgrade(&ctx); ui.$set(move |$($a),*| if let Some($c) = w.upgrade() { $body }) }} }
     on!(on_search, |c, t| { c.s.borrow_mut().query = t.to_string(); if c.ui.get_tab() == 2 { c.ui.set_tab(0) } c.ui.set_page(0); c.show_list(false) });
     on!(on_open_tab, |c, t| { c.s.borrow_mut().query.clear(); c.ui.invoke_clear_search(); c.ui.set_tab(t); c.ui.set_page(0); c.show_list(false) });
-    on!(on_open_category, |c, i| { c.ui.set_category(i); c.show_list(false) });
+    on!(on_open_category, |c, i| { c.ui.set_tab(3); c.ui.set_category(i); c.show_list(false) });
     on!(on_open_app, |c, a| if let Some(i) = c.entry(a) { c.open(i) });
     on!(on_pick, |c, a, k| if a >= 0 { c.s.borrow_mut().picked.insert(a as usize, k as usize); if c.ui.get_page() == 1 { c.show_app(a as usize) } c.show_list(true) });
     on!(on_act, |c, a| c.act(a));
@@ -476,6 +547,14 @@ mod tests {
         assert_eq!(names("firefox", "firefox"), ["Firefox Developer Edition"]);
         assert_eq!(names("firefly", ""), ["firefly-bin"]);
         assert_eq!(names("i18n", ""), ["firefox-i18n-de"], "nothing better");
+    }
+    #[test] fn takes_the_colour_of_an_icon() {
+        let px = |c: [u8; 4]| slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&c.repeat(4), 2, 2));
+        let red = super::tint(Some(&px([240, 20, 20, 255])));
+        assert!(red.red() > 2 * red.blue(), "{red:?}");
+        let yellow = super::tint(Some(&px([255, 230, 0, 255])));
+        assert!(yellow.red() < 130, "white has to be readable on it: {yellow:?}");
+        assert_eq!(super::tint(Some(&px([200, 200, 200, 255]))), super::tint(None), "grey has no colour to show");
     }
     #[test] fn reads_arch_icons() {
         let Some(icon) = std::fs::read_dir("/usr/share/swcatalog/icons/archlinux-arch-extra/64x64").into_iter().flatten().flatten().find(|f| f.path().extension().is_some_and(|e| e == "jxl")) else { return };

@@ -23,6 +23,15 @@ For systems that start with GRUB 2.16 (older ones may not read the settings file
 
 Do not install GRUB next to another boot loader only for the looks.
 
+With Fable OS as the only system the menu stays out of the way. It shows itself after a start in which nobody got to their desktop, so a broken update never locks you out. To see it at any other time, click Restart on the login page without logging in. With Windows or another system on the computer it is there every time.
+
+## Starting fast
+
+- The graphics driver loads beside everything else (no `kms` in `HOOKS`). The loading screen uses the picture of the firmware until then, and the login page waits for the driver (`start/fable-graphics`).
+- The menu takes no time (`31_fable_menu`), and the login page needs neither the network nor an X11 server.
+
+`systemd-analyze` shows how long your computer takes.
+
 ## Changing the pictures
 
 Edit the drawings in `src/` and run `./build.sh`. It needs `rsvg-convert`, `ffmpeg` and `grub-mkfont`.

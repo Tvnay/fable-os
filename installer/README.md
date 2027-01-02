@@ -14,7 +14,7 @@ Three small programs in Rust:
 | 512 MB, FAT | `/efi`, start of newer computers |
 | the rest, btrfs | `@` the system, `@home` your files, `@log`, `@pkg`, `@undo` older systems |
 
-“Next to what is there” uses the largest free space on a disk that already starts the modern way, and its existing EFI partition. It does not shrink other systems.
+“Next to what is there” uses the largest free space on a disk that already starts the modern way, and its existing EFI partition. It does not shrink other systems. “Choose partitions yourself” does: make a partition smaller, replace one with Fable OS, erase or delete one, and add new ones. Nothing is written before the last page, which lists every change.
 
 `live/` holds what only the USB stick needs. It is in the package `fable-live`, which the installer removes from the system it installs.
 

@@ -4,20 +4,12 @@
 mod conf;
 #[allow(dead_code)] // the part that runs as root uses the rest
 mod plan;
-#[allow(dead_code)]
-#[path = "../../settings/src/wifi.rs"]
-mod wifi;
-/// What the Wi-Fi code of Fable Settings expects around it.
-mod pages {
-    pub type Done = Result<String, String>;
-    pub fn run(args: &[&str]) -> Done {
-        let o = std::process::Command::new(args[0]).env("LC_ALL", "C.UTF-8").args(&args[1..]).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{}: {e}", args[0]))?;
-        if o.status.success() { Ok(String::from_utf8_lossy(&o.stdout).trim().into()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("").into()) }
-    }
-}
+#[allow(dead_code)] // Settings and the shell use the rest
+#[path = "../../shell/src/radio.rs"]
+mod radio;
 
-use pages::run;
-use plan::{Disk, MB, NEED, Part, Plan, Use, bytes, gaps, new_start, place};
+use radio::run;
+use plan::{Disk, MB, NEED, Part, Plan, Use, bytes, gaps, inside, new_start, place};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{cell::RefCell, collections::HashMap, io::{BufRead, BufReader, Write}, process::{Command, Stdio}, rc::Rc};
 
@@ -54,7 +46,7 @@ fn disk_rows(disks: &[Disk]) -> Vec<(String, String, String, bool)> {
         let holds = if d.parts.is_empty() { "It is empty.".to_owned() } else { format!("Erases {}", d.holds().join(", ")) };
         let whole = (d.size >= NEED).then(|| (format!("all {}", d.path), format!("The whole disk: {}, {}", d.model, bytes(d.size)), holds, false));
         let beside = d.beside().then(|| (format!("beside {}", d.path), format!("Next to what is there: {}", d.model), format!("Uses {} that no partition takes now. Everything else stays.", bytes(d.free())), false));
-        let own = (new_start() && d.size >= NEED).then(|| (format!("own {}", d.path), format!("Choose partitions yourself: {}", d.model), if d.gpt || d.parts.is_empty() { "Make partitions smaller, delete them or add new ones.".into() } else { "This disk has an old partition table, so nothing on it can be kept.".to_owned() }, false));
+        let own = (new_start() && d.size >= NEED).then(|| (format!("own {}", d.path), format!("Choose partitions yourself: {}", d.model), if d.gpt || d.parts.is_empty() { "Make partitions smaller, replace, erase or delete them, or add new ones.".into() } else { "This disk has an old partition table, so nothing on it can be kept.".to_owned() }, false));
         [beside, own, whole].into_iter().flatten()
     }).collect()
 }
@@ -154,12 +146,12 @@ impl Ctx {
                     t = place(&d, &t, start, n)?;
                 }
                 ("fable", Some(i)) => {
-                    // The whole megabytes inside the partition.
-                    let (from, to) = (start.div_ceil(MB) * MB, (start + size).min(d.size.saturating_sub(MB)) / MB * MB);
+                    let (from, size) = inside(start, size, d.size);
                     t.remove(i);
                     t.retain(ours);
-                    t = place(&d, &t, from, to.saturating_sub(from))?;
+                    t = place(&d, &t, from, size)?;
                 }
+                ("erase", Some(i)) => { let (start, size) = inside(start, size, d.size); t[i] = Part { start, size, what: Use::Storage } }
                 ("storage", None) => { let n = typed(&words, 1000 * MB, size)?; t.push(Part { start, size: n, what: Use::Storage }) }
                 ("smaller", Some(i)) => {
                     let Use::Keep(path) = &t[i].what else { return Ok(()) };
@@ -217,7 +209,7 @@ impl Ctx {
             return self.show("");
         }
         std::thread::spawn(|| {
-            let nets = wifi::parse(&run(&["nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list"]).unwrap_or_default());
+            let nets = radio::parse(&run(&["nmcli", "-t", "-f", "ACTIVE,SIGNAL,SECURITY,SSID", "dev", "wifi", "list"]).unwrap_or_default());
             let wire = run(&["nmcli", "-t", "-f", "TYPE,STATE", "dev"]).unwrap_or_default().lines().any(|l| l == "ethernet:connected");
             on_ui(move |c| {
                 if c.ui.get_page() != 3 { return }
@@ -234,7 +226,7 @@ impl Ctx {
         self.ui.set_busy(true);
         self.ui.set_said("".into());
         std::thread::spawn(move || {
-            let end = if locked { zbus::blocking::Connection::system().map_err(|e| e.to_string()).and_then(|c| wifi::connect(&c, &ssid, wifi::Login { password: &password, ..Default::default() })) } else { run(&["nmcli", "dev", "wifi", "connect", &ssid]) };
+            let end = if locked { zbus::blocking::Connection::system().map_err(|e| e.to_string()).and_then(|c| radio::connect(&c, &ssid, radio::Login { password: &password, ..Default::default() })) } else { run(&["nmcli", "dev", "wifi", "connect", &ssid]) };
             on_ui(move |c| {
                 c.ui.set_busy(false);
                 match end { Ok(_) => { c.ui.set_wifi_password("".into()); c.look() } Err(e) => c.ui.set_said(e.into()) }

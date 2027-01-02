@@ -1149,10 +1149,11 @@ dependencies = [
 
 [[package]]
 name = "fable-store"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "alpm",
  "flate2",
+ "image",
  "jxl-oxide",
  "libc",
  "png",
@@ -4138,6 +4139,7 @@ dependencies = [
  "const-field-offset",
  "i-slint-backend-linuxkms",
  "i-slint-backend-selector",
+ "i-slint-backend-winit",
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",

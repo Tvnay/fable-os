@@ -1,0 +1,7 @@
+[Unit]
+Description=Tell the boot menu that this start went well
+ConditionPathExists=/boot/grub/grub.cfg
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/fable-os/fable-started

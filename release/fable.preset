@@ -14,3 +14,8 @@ enable ufw.service
 enable systemd-oomd.service
 enable fstrim.timer
 enable paccache.timer
+# systemd switches these on. A second network service and accounts in a container of their own, which nothing here uses; nsresourced alone holds up every start for 3 seconds.
+disable systemd-networkd*
+disable systemd-homed*
+disable systemd-nsresourced.socket
+disable systemd-mountfsd.socket
